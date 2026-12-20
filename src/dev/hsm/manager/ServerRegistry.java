@@ -71,7 +71,11 @@ public final class ServerRegistry {
         try {
             Path tmp = file.resolveSibling("servers.json.tmp");
             Files.writeString(tmp, Json.pretty(root), StandardCharsets.UTF_8);
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicEx) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException ex) {
             throw new IllegalStateException("servers.json write failed: " + ex.getMessage(), ex);
         }
@@ -114,7 +118,9 @@ public final class ServerRegistry {
         }
         String folder = d.folder().isEmpty() ? nextFolder(id) : d.folder();
         ServerDef nd = new ServerDef(id, d.name(), d.category(), d.groupKey(), folder, port,
-                d.minRamMb(), d.maxRamMb(), d.profile(), d.accent());
+                d.minRamMb(), d.maxRamMb(), d.profile(), d.accent(),
+                d.javaPath(), d.jvmArgs(), d.serverArgs(), d.allowOp(),
+                d.autoRestart(), d.autoRestartDelaySec(), d.autoRestartMaxRetries());
         validate(nd, null);
         servers.add(nd);
         save();
@@ -127,7 +133,9 @@ public final class ServerRegistry {
             throw new IllegalArgumentException("サーバーが見つかりません: " + id);
         }
         Map<String, Object> merged = old.toMap();
-        merged.putAll(input);
+        for (Map.Entry<String, Object> e : input.entrySet()) {
+            merged.put(e.getKey(), e.getValue() == null ? "" : e.getValue());
+        }
         merged.put("id", id);
         if (input.containsKey("category") && !input.containsKey("groupKey")) {
             merged.put("groupKey", ServerDef.groupKeyFor(Json.str(merged, "category", "").trim()));
@@ -151,7 +159,9 @@ public final class ServerRegistry {
 
     private static ServerDef withCategory(ServerDef d, String category) {
         return new ServerDef(d.id(), d.name(), category, ServerDef.groupKeyFor(category), d.folder(), d.port(),
-                d.minRamMb(), d.maxRamMb(), d.profile(), d.accent());
+                d.minRamMb(), d.maxRamMb(), d.profile(), d.accent(),
+                d.javaPath(), d.jvmArgs(), d.serverArgs(), d.allowOp(),
+                d.autoRestart(), d.autoRestartDelaySec(), d.autoRestartMaxRetries());
     }
 
     private void validate(ServerDef d, ServerDef old) {
@@ -169,6 +179,9 @@ public final class ServerRegistry {
         }
         if (!PROFILE_OK.matcher(d.profile()).matches()) {
             throw new IllegalArgumentException("プロファイルは英小文字・数字・ハイフン・アンダースコアのみ使用できます");
+        }
+        if (d.javaPath().length() > 400 || d.jvmArgs().length() > 2000 || d.serverArgs().length() > 2000) {
+            throw new IllegalArgumentException("Javaパスまたは起動引数が長すぎます");
         }
         for (ServerDef o : servers) {
             if (o == old || o.id().equals(d.id()) && old != null) {

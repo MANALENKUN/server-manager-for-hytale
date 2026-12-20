@@ -15,7 +15,7 @@ import java.util.Map;
 /** One-click creation of a new server folder (hardlinks heavy files, never copies auth.enc). */
 public final class ServerProvisioner {
     private final Path baseDir;
-    private final ManagerConfig config;
+    private volatile ManagerConfig config;
     private final ServerRegistry registry;
 
     public ServerProvisioner(Path baseDir, ManagerConfig config, ServerRegistry registry) {
@@ -24,8 +24,20 @@ public final class ServerProvisioner {
         this.registry = registry;
     }
 
+    public void setConfig(ManagerConfig config) {
+        this.config = config;
+    }
+
     public Path serverDir(ServerDef d) {
         return baseDir.resolve(d.folder());
+    }
+
+    public Path configFile(ServerDef d) {
+        return serverDir(d).resolve("config.json");
+    }
+
+    public boolean hasConfig(ServerDef d) {
+        return Files.isRegularFile(configFile(d));
     }
 
     public boolean isProvisioned(ServerDef d) {
@@ -89,7 +101,7 @@ public final class ServerProvisioner {
 
         Path cfg = dst.resolve("config.json");
         if (!Files.exists(cfg)) {
-            Files.writeString(cfg, buildConfig(d), StandardCharsets.UTF_8);
+            Files.writeString(cfg, Json.pretty(defaultConfigMap(d)), StandardCharsets.UTF_8);
             actions.add("config.json を作成");
         }
         Path bat = dst.resolve("start.bat");
@@ -204,7 +216,7 @@ public final class ServerProvisioner {
         }
     }
 
-    private String buildConfig(ServerDef d) {
+    public Map<String, Object> defaultConfigMap(ServerDef d) {
         boolean lobby = "lobby".equals(d.profile());
         String prefix = config.serverNamePrefix();
         Map<String, Object> c = new LinkedHashMap<>();
@@ -251,7 +263,7 @@ public final class ServerProvisioner {
         for (String k : List.of("Update", "Backup", "Scheduler", "WorkPool", "WorldMap")) {
             c.put(k, new LinkedHashMap<String, Object>());
         }
-        return Json.pretty(c);
+        return c;
     }
 
     private static Map<String, Object> typeMap(String type) {
@@ -305,8 +317,8 @@ public final class ServerProvisioner {
             b.append(")\r\n");
         }
         b.append("echo [").append(key).append("] Starting HytaleServer on UDP ").append(d.port()).append("...\r\n");
-        b.append("java -Xms").append(d.minRamMb()).append("M -Xmx").append(d.maxRamMb())
-                .append("M -jar HytaleServer.jar --assets Assets.zip --allow-op --bind [::]:").append(d.port()).append("\r\n");
+        List<String> cmd = ServerProcessManager.buildLaunchCommand(d, d.javaPath().isBlank() ? "java" : d.javaPath());
+        b.append(ServerProcessManager.formatCommandForBat(cmd)).append("\r\n");
         b.append("if \"%ERRORLEVEL%\"==\"8\" (\r\n");
         b.append("    echo [").append(key).append("] Restart requested - rebooting in 2 seconds...\r\n");
         b.append("    timeout /t 2 /nobreak >nul\r\n");

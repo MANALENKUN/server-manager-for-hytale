@@ -43,6 +43,7 @@ public final class ServerManagerMain implements TrayController.Actions {
     private final Path settingsFile;
     private final int port;
     private final boolean noBrowser;
+    private final Object settingsLock = new Object();
     private volatile ManagerConfig config;
     private final ServerRegistry registry;
     private final ServerProvisioner provisioner;
@@ -64,10 +65,19 @@ public final class ServerManagerMain implements TrayController.Actions {
         this.registry = new ServerRegistry(home.resolve("servers.json"));
         this.provisioner = new ServerProvisioner(baseDir, config, registry);
         this.manager = new ServerProcessManager(baseDir, config, registry, provisioner);
+        this.manager.setSchedulePersistCallback(this::persistSchedulesFromEngine);
     }
 
     private String currentWindowTitle() {
         return config.appTitle();
+    }
+
+    private void persistSchedulesFromEngine(List<RestartSchedule> updated) {
+        synchronized (settingsLock) {
+            this.config = this.config.withSchedules(updated);
+            ManagerConfig.saveSettings(settingsFile, this.config.appTitle(), this.config.schedules());
+        }
+        broadcast("status", Json.stringify(manager.fullStatus()));
     }
 
     public static void main(String[] args) throws Exception {
@@ -379,6 +389,37 @@ public final class ServerManagerMain implements TrayController.Actions {
                 sendJson(ex, 200, manager.fullStatus());
                 return;
             }
+            case "/api/java-runtimes" -> {
+                if (get) {
+                    sendJson(ex, 200, manager.detectJavaRuntimes());
+                    return;
+                }
+            }
+            case "/api/preview-command" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    ServerDef d = ServerDef.fromMap(b);
+                    String rawJava = d.javaPath();
+                    boolean javaValid = true;
+                    String resolvedJava = ServerProcessManager.defaultJavaExecutable();
+                    try {
+                        resolvedJava = ServerProcessManager.resolveJavaExecutable(rawJava, true);
+                    } catch (IOException | RuntimeException e) {
+                        javaValid = false;
+                        try {
+                            resolvedJava = ServerProcessManager.resolveJavaExecutable(rawJava, false);
+                        } catch (IOException ignored) {
+                            resolvedJava = rawJava;
+                        }
+                    }
+                    Map<String, Object> res = new LinkedHashMap<>();
+                    res.put("command", ServerProcessManager.previewCommand(d));
+                    res.put("resolvedJavaPath", resolvedJava);
+                    res.put("javaValid", javaValid);
+                    sendJson(ex, 200, res);
+                    return;
+                }
+            }
             case "/api/settings" -> {
                 if (get) {
                     Map<String, Object> res = new LinkedHashMap<>();
@@ -394,15 +435,34 @@ public final class ServerManagerMain implements TrayController.Actions {
                     if (stripped.length() > ManagerConfig.MAX_APP_TITLE_LEN) {
                         throw new ApiException(400, "タイトルは" + ManagerConfig.MAX_APP_TITLE_LEN + "文字以内で入力してください");
                     }
-                    String saved = ManagerConfig.saveSettings(settingsFile, stripped);
-                    this.config = this.config.withAppTitle(saved);
-                    manager.setConfig(this.config);
+                    String saved;
+                    synchronized (settingsLock) {
+                        saved = ManagerConfig.saveSettings(settingsFile, stripped, this.config.schedules());
+                        this.config = this.config.withAppTitle(saved);
+                        provisioner.setConfig(this.config);
+                        manager.setConfig(this.config);
+                    }
                     tray.updateTitle(saved);
                     broadcast("status", Json.stringify(manager.fullStatus()));
                     Map<String, Object> res = new LinkedHashMap<>();
                     res.put("ok", true);
                     res.put("appTitle", saved);
                     res.put("defaultAppTitle", ManagerConfig.DEFAULT_APP_TITLE);
+                    sendJson(ex, 200, res);
+                    return;
+                }
+            }
+            case "/api/schedules" -> {
+                if (get) {
+                    sendJson(ex, 200, Map.of("schedules", manager.scheduleStatusList()));
+                    return;
+                }
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    RestartSchedule created = addSchedule(b);
+                    Map<String, Object> res = new LinkedHashMap<>();
+                    res.put("schedule", created.toMap());
+                    res.put("schedules", manager.scheduleStatusList());
                     sendJson(ex, 200, res);
                     return;
                 }
@@ -453,6 +513,27 @@ public final class ServerManagerMain implements TrayController.Actions {
                 manager.stopAll();
                 sendJson(ex, 200, manager.fullStatus());
                 return;
+            }
+            case "/api/restart-all" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    List<String> ids = new ArrayList<>();
+                    for (Object o : Json.list(b.get("ids"))) {
+                        if (o != null) {
+                            String t = String.valueOf(o).trim();
+                            if (!t.isEmpty()) {
+                                ids.add(t);
+                            }
+                        }
+                    }
+                    int stagger = Json.num(b, "staggerSeconds", 0);
+                    boolean pendingOnly = Json.bool(b, "pendingOnly", false);
+                    Map<String, Object> r = manager.restartAll(ids, stagger, pendingOnly);
+                    Map<String, Object> res = new LinkedHashMap<>(manager.fullStatus());
+                    res.put("restartResult", r);
+                    sendJson(ex, 200, res);
+                    return;
+                }
             }
             case "/api/window/topmost" -> {
                 Map<String, Object> b = body(ex);
@@ -517,6 +598,32 @@ public final class ServerManagerMain implements TrayController.Actions {
             }
             default -> { }
         }
+        if (path.startsWith("/api/schedules/")) {
+            String[] parts = path.substring("/api/schedules/".length()).split("/");
+            String schedId = URLDecoder.decode(parts[0], StandardCharsets.UTF_8);
+            if (parts.length == 1) {
+                if (method.equals("PUT")) {
+                    RestartSchedule updated = updateSchedule(schedId, body(ex));
+                    Map<String, Object> res = new LinkedHashMap<>();
+                    res.put("schedule", updated.toMap());
+                    res.put("schedules", manager.scheduleStatusList());
+                    sendJson(ex, 200, res);
+                    return;
+                }
+                if (method.equals("DELETE")) {
+                    removeSchedule(schedId);
+                    sendJson(ex, 200, Map.of("removed", schedId, "schedules", manager.scheduleStatusList()));
+                    return;
+                }
+            } else if (parts.length == 2 && method.equals("POST")) {
+                switch (parts[1]) {
+                    case "run" -> sendJson(ex, 200, manager.runScheduleNow(schedId));
+                    case "cancel" -> sendJson(ex, 200, manager.cancelScheduleCountdown(schedId));
+                    default -> throw new ApiException(404, "unknown schedule action");
+                }
+                return;
+            }
+        }
         if (path.startsWith("/api/servers/")) {
             String[] parts = path.substring("/api/servers/".length()).split("/");
             String id = URLDecoder.decode(parts[0], StandardCharsets.UTF_8);
@@ -551,42 +658,138 @@ public final class ServerManagerMain implements TrayController.Actions {
                     sendJson(ex, 200, manager.status(d));
                     return;
                 }
-            } else if (parts.length == 2 && method.equals("POST")) {
-                switch (parts[1]) {
-                    case "start" -> sendJson(ex, 200, manager.start(id));
-                    case "stop" -> sendJson(ex, 200, manager.stop(id));
-                    case "restart" -> sendJson(ex, 200, manager.restart(id));
-                    case "auth-dismiss" -> sendJson(ex, 200, manager.dismissAuth(id));
-                    case "command" -> {
-                        manager.sendCommand(id, Json.str(body(ex), "command", ""));
-                        sendJson(ex, 200, Map.of("ok", true));
+            } else if (parts.length == 2) {
+                if (parts[1].equals("config")) {
+                    if (get) {
+                        sendJson(ex, 200, manager.readServerConfig(id));
+                        return;
                     }
-                    case "open-folder" -> {
-                        manager.openFolder(id);
-                        sendJson(ex, 200, Map.of("ok", true));
+                    if (method.equals("PUT") || method.equals("POST")) {
+                        sendJson(ex, 200, manager.writeServerConfig(id, body(ex)));
+                        return;
                     }
-                    case "provision" -> {
-                        ServerDef d = registry.get(id);
-                        if (d == null) {
-                            throw new ApiException(404, "サーバーが見つかりません");
-                        }
-                        if (manager.isRunningAny(id)) {
-                            throw new ApiException(409, "稼働中のサーバーはセットアップできません");
-                        }
-                        try {
-                            Map<String, Object> r = provisioner.provision(d);
-                            r.put("server", manager.status(d));
-                            sendJson(ex, 200, r);
-                        } catch (IOException e) {
-                            throw new ApiException(500, "セットアップに失敗: " + e.getMessage());
-                        }
-                    }
-                    default -> throw new ApiException(404, "unknown action");
                 }
-                return;
+                if (method.equals("POST")) {
+                    switch (parts[1]) {
+                        case "start" -> sendJson(ex, 200, manager.start(id));
+                        case "stop" -> sendJson(ex, 200, manager.stop(id));
+                        case "restart" -> sendJson(ex, 200, manager.restart(id));
+                        case "cancel-auto-restart" -> sendJson(ex, 200, manager.cancelAutoRestart(id));
+                        case "auth-dismiss" -> sendJson(ex, 200, manager.dismissAuth(id));
+                        case "command" -> {
+                            manager.sendCommand(id, Json.str(body(ex), "command", ""));
+                            sendJson(ex, 200, Map.of("ok", true));
+                        }
+                        case "open-folder" -> {
+                            manager.openFolder(id);
+                            sendJson(ex, 200, Map.of("ok", true));
+                        }
+                        case "provision" -> {
+                            ServerDef d = registry.get(id);
+                            if (d == null) {
+                                throw new ApiException(404, "サーバーが見つかりません");
+                            }
+                            if (manager.isRunningAny(id)) {
+                                throw new ApiException(409, "稼働中のサーバーはセットアップできません");
+                            }
+                            try {
+                                Map<String, Object> r = provisioner.provision(d);
+                                r.put("server", manager.status(d));
+                                sendJson(ex, 200, r);
+                            } catch (IOException e) {
+                                throw new ApiException(500, "セットアップに失敗: " + e.getMessage());
+                            }
+                        }
+                        default -> throw new ApiException(404, "unknown action");
+                    }
+                    return;
+                }
             }
         }
         throw new ApiException(404, "not found: " + method + " " + path);
+    }
+
+    private RestartSchedule addSchedule(Map<String, Object> input) {
+        synchronized (settingsLock) {
+            List<RestartSchedule> list = new ArrayList<>(this.config.schedules());
+            RestartSchedule parsed = RestartSchedule.fromMap(input);
+            String id = parsed.id();
+            if (id.isEmpty()) {
+                id = nextScheduleId(list);
+            }
+            for (RestartSchedule existing : list) {
+                if (existing.id().equals(id)) {
+                    throw new ApiException(400, "同じIDのスケジュールが既に存在します: " + id);
+                }
+            }
+            RestartSchedule created = parsed.withId(id);
+            list.add(created);
+            saveSchedulesLocked(list);
+            return created;
+        }
+    }
+
+    private RestartSchedule updateSchedule(String schedId, Map<String, Object> input) {
+        synchronized (settingsLock) {
+            List<RestartSchedule> list = new ArrayList<>(this.config.schedules());
+            int idx = -1;
+            RestartSchedule old = null;
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i).id().equals(schedId)) {
+                    old = list.get(i);
+                    idx = i;
+                    break;
+                }
+            }
+            if (old == null) {
+                throw new ApiException(404, "スケジュールが見つかりません: " + schedId);
+            }
+            Map<String, Object> merged = old.toMap();
+            for (Map.Entry<String, Object> e : input.entrySet()) {
+                merged.put(e.getKey(), e.getValue());
+            }
+            merged.put("id", schedId);
+            RestartSchedule updated = RestartSchedule.fromMap(merged);
+            list.set(idx, updated);
+            saveSchedulesLocked(list);
+            return updated;
+        }
+    }
+
+    private void removeSchedule(String schedId) {
+        synchronized (settingsLock) {
+            List<RestartSchedule> list = new ArrayList<>(this.config.schedules());
+            boolean removed = list.removeIf(s -> s.id().equals(schedId));
+            if (!removed) {
+                throw new ApiException(404, "スケジュールが見つかりません: " + schedId);
+            }
+            saveSchedulesLocked(list);
+        }
+    }
+
+    private void saveSchedulesLocked(List<RestartSchedule> list) {
+        ManagerConfig.saveSettings(settingsFile, this.config.appTitle(), list);
+        this.config = this.config.withSchedules(list);
+        provisioner.setConfig(this.config);
+        manager.setConfig(this.config);
+        broadcast("status", Json.stringify(manager.fullStatus()));
+    }
+
+    private static String nextScheduleId(List<RestartSchedule> existing) {
+        for (int n = 1; n < 1000; n++) {
+            String candidate = "sched-" + n;
+            boolean used = false;
+            for (RestartSchedule s : existing) {
+                if (s.id().equals(candidate)) {
+                    used = true;
+                    break;
+                }
+            }
+            if (!used) {
+                return candidate;
+            }
+        }
+        return "sched-" + System.currentTimeMillis();
     }
 
     private static long parseLong(String s, long def) {

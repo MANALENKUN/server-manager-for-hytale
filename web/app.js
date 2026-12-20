@@ -21,6 +21,9 @@
   const DEFAULT_QUICK_COMMANDS = ['/auth login device', '/auth status', '/help', '/stop'];
   let appTitle = DEFAULT_APP_TITLE;
   let servers = [];
+  let schedules = [];
+  let javaRuntimes = [];
+  let defaultJavaPath = '';
   let build = { running: false };
   let buildAvailable = false;
   let buildLabel = 'Mod ビルド';
@@ -39,6 +42,15 @@
   let lastSig = '';
   let modalEditId = null;
   let deleteArmTimer = null;
+
+  const cfgState = {
+    loadedForId: null,
+    dirtyLaunch: false,
+    dirtyJson: false,
+    mode: 'form',
+    previewTimer: 0
+  };
+  let schedEditId = null;
 
   function loadOpenTabs() {
     try {
@@ -129,6 +141,27 @@
     return Math.floor(h / 24) + '日' + (h % 24) + '時間';
   }
 
+  function fmtClock(tsMs) {
+    if (!tsMs) return '-';
+    const d = new Date(tsMs);
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    if (sameDay) return '今日 ' + hh + ':' + mm;
+    const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    if (d.getFullYear() === tmr.getFullYear() && d.getMonth() === tmr.getMonth() && d.getDate() === tmr.getDate()) {
+      return '明日 ' + hh + ':' + mm;
+    }
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm;
+  }
+
+  function fmtIntervalMin(min) {
+    if (min < 60) return min + '分ごと';
+    if (min % 60 === 0) return (min / 60) + '時間ごと';
+    return Math.floor(min / 60) + '時間' + (min % 60) + '分ごと';
+  }
+
   const liveUptime = (s) => s.uptimeSec + (Date.now() - fetchedAt) / 1000;
   const isRunning = (s) => s.state === 'ONLINE' || s.state === 'EXTERNAL' || s.state === 'AUTH_NEEDED' || s.state === 'STARTING' || s.state === 'STOPPING';
   const isLive = (s) => !!s.provisioned && isRunning(s);
@@ -196,6 +229,9 @@
   function pillTitle(s) {
     let t = s.name + ' - ' + (s.provisioned ? STATE_LABEL[s.state] : '未セットアップ');
     if (isLive(s) && s.ramMb > 0) t += ' / RAM ' + num(s.ramMb) + ' MB / CPU ' + pct1(s.cpuPct) + '%';
+    if (s.autoRestartPending && s.autoRestartAtMs > Date.now()) {
+      t += ' / 自動再起動あと ' + Math.max(1, Math.ceil((s.autoRestartAtMs - Date.now()) / 1000)) + '秒';
+    }
     return t;
   }
 
@@ -297,7 +333,9 @@
     } catch (e) {
       return;
     }
-    servers = data.servers;
+    servers = data.servers || [];
+    schedules = Array.isArray(data.schedules) ? data.schedules : [];
+    if (data.defaultJavaPath) defaultJavaPath = data.defaultJavaPath;
     applyAppTitle(data.appTitle);
     build = data.build || { running: false };
     buildAvailable = !!data.buildAvailable;
@@ -313,7 +351,11 @@
     normalizeOpenTabs();
     const sig = JSON.stringify([
       servers.map((s) => [s.id, s.name, s.category, s.state, s.provisioned, s.port, Math.round(s.ramMb / 50),
-        s.pending.join(), s.authUrl, s.pid, s.managed, s.accent, s.maxRamMb, s.folder, s.profile]),
+        (s.pending || []).join(), s.authUrl, s.pid, s.managed, s.accent, s.minRamMb, s.maxRamMb, s.folder, s.profile,
+        s.javaPath, s.jvmArgs, s.serverArgs, s.allowOp, s.autoRestart, s.autoRestartDelaySec, s.autoRestartMaxRetries,
+        s.autoRestartPending, s.autoRestartAtMs, s.crashStreak, s.hasConfig]),
+      schedules.map((sc) => [sc.id, sc.name, sc.enabled, sc.kind, sc.time, sc.intervalMinutes, sc.targetMode,
+        (sc.serverIds || []).join(), sc.onlyIfRunning, sc.staggerSeconds, sc.warnSeconds, sc.nextRunAtMs, sc.warningActive, sc.lastStatus]),
       appTitle, selectedId, openTabs, layoutMode, multiCols, filterCat, tab, mode, build.running, buildAvailable, buildLabel, quickCommands
     ]);
     if (force || sig !== lastSig) {
@@ -331,10 +373,18 @@
     renderSidebar();
     renderTabBar();
     renderHeader();
+    renderAutoRestartBanner();
+    renderScheduleBanner();
     renderAuth();
     renderCmdbar();
+    if (mode === 'panel' && layoutMode === 'tabs' && tab === 'config') {
+      syncConfigRunningNotice();
+    }
     if (mode === 'panel' && layoutMode === 'multi') {
       updateMultiPaneHeaders();
+    }
+    if (!$('schedule-modal').hidden) {
+      renderScheduleModalList();
     }
     refreshLiveEmpty();
     updateLive();
@@ -347,7 +397,7 @@
       const s = servers.find((x) => x.id === id);
       if (!s) continue;
       const isActive = layoutMode === 'tabs' && s.id === selectedId;
-      const alert = !isActive && (s.state === 'ERROR' || s.state === 'AUTH_NEEDED' || s.authUrl);
+      const alert = !isActive && (s.state === 'ERROR' || s.state === 'AUTH_NEEDED' || s.authUrl || s.autoRestartPending);
       const canClose = openTabs.length > 1;
       h += '<div class="stab' + (isActive ? ' is-active' : '') + '" role="tab" aria-selected="' + String(isActive) +
         '" data-id="' + esc(s.id) + '" style="--tab-accent:' + esc(acc(s)) + '" title="' + esc(s.name) + ' :' + s.port + '">' +
@@ -375,6 +425,7 @@
     $('multi-grid').hidden = !isMulti;
     if (isMulti) {
       $('file-bar').hidden = true;
+      $('config-view').hidden = true;
     }
   }
 
@@ -433,8 +484,10 @@
           : '<span class="st">未セットアップ</span>';
         const live = isLive(s);
         const up = live ? '<span title="稼働時間" data-uptime="' + esc(s.id) + '">' + fmtUptime(liveUptime(s)) + '</span>' : '';
-        const pid = live && s.pid ? '<span class="mono">PID ' + s.pid + '</span>' : '';
-        const pend = s.pending.length ? '<span class="st st-PEND" title="' + esc(s.pending.join(', ')) + '">更新待ち</span>' : '';
+        const pend = (s.pending && s.pending.length) ? '<span class="st st-PEND" title="' + esc(s.pending.join(', ')) + '">更新待ち</span>' : '';
+        const autoTag = s.autoRestartPending && s.autoRestartAtMs > Date.now()
+          ? '<span class="st st-PEND" data-auto-rem="' + esc(s.id) + '">自動復旧 ' + Math.max(1, Math.ceil((s.autoRestartAtMs - Date.now()) / 1000)) + '秒</span>'
+          : (s.autoRestart ? '<span class="card-auto-tag" title="クラッシュ時自動再起動 ON">自動復旧</span>' : '');
         const inMulti = (openTabs || []).includes(s.id);
         const multiChip = layoutMode === 'multi'
           ? '<button class="card-multi-chip' + (inMulti ? ' is-shown' : '') + '" type="button" data-act="toggle-multi" title="' + (inMulti ? '同時表示から外す' : '同時表示に追加') + '">' + ic(inMulti ? 'check' : 'plus') + '<span>' + (inMulti ? '表示中' : '同時') + '</span></button>'
@@ -442,7 +495,7 @@
         h += '<div class="card' + (s.id === selectedId ? ' is-selected' : '') + (live ? ' is-live' : '') + '" data-id="' + esc(s.id) + '" data-st="' + st + '" style="--acc:' + esc(acc(s)) + '">' +
           '<span class="dot s-' + st + '"></span>' +
           '<div class="card-main"><div class="card-line"><span class="card-name">' + esc(s.name) + '</span><span class="card-port">' + s.port + '</span></div>' +
-          '<div class="card-sub">' + stText + up + pend + '</div></div>' +
+          '<div class="card-sub">' + stText + up + pend + autoTag + '</div></div>' +
           '<div class="card-actions">' + cardButtons(s) + multiChip + '</div>' +
           '<div class="card-ram"><div class="ram-bar"><i data-rid="' + esc(s.id) + '" data-ram="bar"></i></div><span class="card-ram-txt" data-rid="' + esc(s.id) + '" data-ram="card"></span></div></div>';
       }
@@ -455,6 +508,18 @@
     setLabel(buildBtn, build.running ? 'ビルド実行中…' : buildLabel);
     const buildTab = $('tabs').querySelector('.tab[data-tab="build"]');
     if (buildTab) buildTab.hidden = !buildAvailable && tab !== 'build';
+
+    const schedBtn = $('btn-schedules');
+    if (schedBtn) {
+      const hasCountdown = schedules.some((sc) => sc.warningActive);
+      const hasEnabled = schedules.some((sc) => sc.enabled);
+      schedBtn.classList.toggle('is-countdown', hasCountdown);
+      schedBtn.classList.toggle('is-scheduled', !hasCountdown && hasEnabled);
+    }
+    const restartAllBtn = $('btn-restart-all');
+    if (restartAllBtn) {
+      restartAllBtn.disabled = !servers.some((s) => s.managed);
+    }
   }
 
   function renderHeader() {
@@ -489,7 +554,8 @@
       parts.push('<span class="mchip"><span class="k">' + STATE_LABEL[s.state] + '</span></span>');
       parts.push('<span class="mchip"><span class="k">割当</span><b>' + fmtMb(s.maxRamMb) + '</b></span>');
     }
-    if (s.pending.length) parts.push('<span class="badge b-PENDING">更新待ち: ' + esc(s.pending.join(', ')) + '</span>');
+    if (s.autoRestart) parts.push('<span class="badge">自動復旧 ON</span>');
+    if (s.pending && s.pending.length) parts.push('<span class="badge b-PENDING">更新待ち: ' + esc(s.pending.join(', ')) + '</span>');
     $('mh-meta').innerHTML = parts.join('');
 
     const start = $('act-start');
@@ -500,6 +566,28 @@
     $('act-restart').disabled = !(s.managed && s.state !== 'STOPPING');
     $('act-folder').disabled = !s.provisioned;
     $('act-edit').disabled = false;
+  }
+
+  function renderAutoRestartBanner() {
+    const s = sel();
+    const banner = $('autorestart-banner');
+    const show = !!s && !!s.autoRestartPending && s.autoRestartAtMs > Date.now();
+    banner.hidden = !show;
+    if (!show) return;
+    const rem = Math.max(1, Math.ceil((s.autoRestartAtMs - Date.now()) / 1000));
+    $('autorestart-title').textContent = '異常終了後の自動再起動を待機中 (' + (s.crashStreak || 1) + '回目)';
+    $('autorestart-desc').textContent = 'あと ' + rem + ' 秒で自動的に再起動します。';
+  }
+
+  function renderScheduleBanner() {
+    const active = schedules.find((sc) => sc.warningActive && sc.nextRunAtMs > Date.now());
+    const banner = $('schedule-banner');
+    banner.hidden = !active;
+    if (!active) return;
+    banner.dataset.schedId = active.id;
+    const rem = Math.max(1, Math.ceil((active.nextRunAtMs - Date.now()) / 1000));
+    $('schedule-banner-title').textContent = '定期再起動カウントダウン中: ' + active.name;
+    $('schedule-banner-desc').textContent = 'あと ' + rem + ' 秒で再起動を実行します。';
   }
 
   function renderAuth() {
@@ -532,14 +620,40 @@
   }
 
   function tickUptime() {
+    const now = Date.now();
     for (const el of document.querySelectorAll('[data-uptime]')) {
       const s = servers.find((x) => x.id === el.dataset.uptime);
       if (s) el.textContent = fmtUptime(liveUptime(s));
     }
+    for (const el of document.querySelectorAll('[data-auto-rem]')) {
+      const s = servers.find((x) => x.id === el.dataset.autoRem);
+      if (s && s.autoRestartPending && s.autoRestartAtMs > now) {
+        el.textContent = '自動復旧 ' + Math.max(1, Math.ceil((s.autoRestartAtMs - now) / 1000)) + '秒';
+      }
+    }
+    const selSrv = sel();
+    if (selSrv && selSrv.autoRestartPending && !$('autorestart-banner').hidden) {
+      const rem = Math.max(0, Math.ceil((selSrv.autoRestartAtMs - now) / 1000));
+      $('autorestart-desc').textContent = rem > 0 ? ('あと ' + rem + ' 秒で自動的に再起動します。') : '再起動を開始しています…';
+    }
+    const activeSched = schedules.find((sc) => sc.warningActive);
+    if (activeSched && !$('schedule-banner').hidden) {
+      const rem = Math.max(0, Math.ceil((activeSched.nextRunAtMs - now) / 1000));
+      $('schedule-banner-desc').textContent = rem > 0 ? ('あと ' + rem + ' 秒で再起動を実行します。') : '定期再起動を実行しています…';
+    }
+    if (!$('schedule-modal').hidden) {
+      for (const el of document.querySelectorAll('[data-sched-next]')) {
+        const sc = schedules.find((x) => x.id === el.dataset.schedNext);
+        if (sc && sc.enabled && sc.nextRunAtMs > 0) {
+          const diff = Math.max(0, Math.floor((sc.nextRunAtMs - now) / 1000));
+          el.textContent = fmtClock(sc.nextRunAtMs) + ' (あと ' + fmtUptime(diff) + ')';
+        }
+      }
+    }
   }
 
   // ------------------------------------------------------------------ console
-  const con = { entries: [], pending: [], level: 'ALL', search: '', auto: true, es: null, max: 3000, raf: 0, history: false };
+  const con = { entries: [], pending: [], level: 'ALL', search: '', auto: true, es: null, max: 3000, raf: 0, history: false, lastSeq: 0 };
   const consoleEl = $('console');
 
   function passes(e) {
@@ -618,6 +732,10 @@
   }
 
   function enqueue(e) {
+    if (e && typeof e.seq === 'number') {
+      if (e.seq <= con.lastSeq) return;
+      con.lastSeq = e.seq;
+    }
     con.pending.push(e);
     if (!con.raf) con.raf = setTimeout(flush, 60);
   }
@@ -729,7 +847,7 @@
     const consoleNode = el.querySelector('[data-m="console"]');
     const cmdInput = el.querySelector('[data-m="cmdInput"]');
     const cmdSend = el.querySelector('[data-m-act="send"]');
-    const pane = { id, entries: [], pending: [], auto: con.auto, raf: 0, el, consoleEl: consoleNode, cmdInput, cmdSend };
+    const pane = { id, entries: [], pending: [], auto: con.auto, raf: 0, lastSeq: 0, el, consoleEl: consoleNode, cmdInput, cmdSend };
 
     consoleNode.addEventListener('wheel', (ev) => {
       if (ev.deltaY < 0 && pane.auto) pane.auto = false;
@@ -848,6 +966,10 @@
   function enqueueMulti(serverId, e) {
     const pane = multiState.panes.get(serverId);
     if (!pane) return;
+    if (e && typeof e.seq === 'number') {
+      if (e.seq <= pane.lastSeq) return;
+      pane.lastSeq = e.seq;
+    }
     pane.pending.push(e);
     if (!pane.raf) {
       pane.raf = setTimeout(() => flushPane(pane), 60);
@@ -940,7 +1062,10 @@
   function connectConsole() {
     if (layoutMode === 'multi') {
       closeES();
+      $('toolbar').hidden = true;
       $('file-bar').hidden = true;
+      $('console').hidden = true;
+      $('config-view').hidden = true;
       $('cmdbar').hidden = true;
       connectMulti(false);
       return;
@@ -950,10 +1075,22 @@
     closeES();
     con.entries = [];
     con.pending = [];
+    con.lastSeq = 0;
     consoleEl.textContent = '';
-    $('file-bar').hidden = tab !== 'history';
+
+    const isConfig = tab === 'config';
+    const isHistory = tab === 'history';
+    $('toolbar').hidden = isConfig;
+    $('file-bar').hidden = !isHistory;
+    $('console').hidden = isConfig;
+    $('config-view').hidden = !isConfig;
     $('cmdbar').hidden = tab !== 'live';
-    if (tab === 'history') {
+
+    if (isConfig) {
+      loadServerConfigTab();
+      return;
+    }
+    if (isHistory) {
       loadFiles();
       return;
     }
@@ -1004,6 +1141,7 @@
     emptyNote('読み込み中…');
     try {
       const data = await api('/api/logs/file?id=' + enc(s.id) + '&name=' + enc(name));
+      con.lastSeq = 0;
       con.entries = data.lines.map((l, i) => ({ seq: i + 1, level: l.level, text: l.text }));
       $('file-note').textContent = data.truncated ? '末尾2MBのみ表示しています' : '';
       con.max = 5000;
@@ -1022,6 +1160,230 @@
     const b = $('btn-autoscroll');
     b.classList.toggle('is-on', con.auto);
     b.setAttribute('aria-pressed', String(con.auto));
+  }
+
+  // ------------------------------------------------------------------ server config & launch args tab
+  async function loadJavaRuntimes() {
+    try {
+      const data = await api('/api/java-runtimes');
+      javaRuntimes = Array.isArray(data.runtimes) ? data.runtimes : [];
+      if (data.defaultJavaPath) defaultJavaPath = data.defaultJavaPath;
+      const pick = $('cfg-java-pick');
+      const dl = $('java-runtime-list');
+      if (pick) {
+        pick.innerHTML = '<option value="">検出済み Java から選択…</option>' +
+          javaRuntimes.map((rt) => '<option value="' + esc(rt.path) + '">' + esc(rt.label || rt.path) + '</option>').join('');
+      }
+      if (dl) {
+        dl.innerHTML = javaRuntimes.map((rt) => '<option value="' + esc(rt.path) + '" label="' + esc(rt.label || rt.path) + '"></option>').join('');
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function syncConfigRunningNotice() {
+    const s = sel();
+    const running = !!(s && isRunning(s));
+    const managed = !!(s && s.managed);
+    $('cfg-running-note').hidden = !running;
+    $('cfg-launch-save-restart').hidden = !managed;
+    $('cfg-json-save-restart').hidden = !managed;
+  }
+
+  function syncAutoRestartInputs() {
+    $('cfg-auto-restart-opts').classList.toggle('is-disabled', !$('cfg-auto-restart').checked);
+  }
+
+  function syncFallbackInputs() {
+    $('cj-fb-opts').classList.toggle('is-disabled', !$('cj-fb-enabled').checked);
+  }
+
+  function loadLaunchForm(s) {
+    $('cfg-launch-error').hidden = true;
+    $('cfg-java-path').value = s.javaPath || '';
+    $('cfg-java-pick').value = javaRuntimes.some((r) => r.path === (s.javaPath || '')) ? s.javaPath : '';
+    $('cfg-min-ram').value = s.minRamMb || 3072;
+    $('cfg-max-ram').value = s.maxRamMb || 3072;
+    $('cfg-jvm-args').value = s.jvmArgs || '';
+    $('cfg-server-args').value = s.serverArgs || '';
+    $('cfg-allow-op').checked = s.allowOp !== false;
+    $('cfg-auto-restart').checked = !!s.autoRestart;
+    $('cfg-auto-delay').value = s.autoRestartDelaySec || 5;
+    $('cfg-auto-retries').value = s.autoRestartMaxRetries ?? 3;
+    cfgState.dirtyLaunch = false;
+    syncAutoRestartInputs();
+    updateCommandPreview(s);
+  }
+
+  function collectLaunchPayload(s) {
+    return {
+      port: s.port,
+      javaPath: $('cfg-java-path').value.trim(),
+      minRamMb: parseInt($('cfg-min-ram').value, 10) || s.minRamMb || 3072,
+      maxRamMb: parseInt($('cfg-max-ram').value, 10) || s.maxRamMb || 3072,
+      jvmArgs: $('cfg-jvm-args').value.trim(),
+      serverArgs: $('cfg-server-args').value.trim(),
+      allowOp: $('cfg-allow-op').checked,
+      autoRestart: $('cfg-auto-restart').checked,
+      autoRestartDelaySec: Math.max(1, Math.min(300, parseInt($('cfg-auto-delay').value, 10) || 5)),
+      autoRestartMaxRetries: Math.max(0, Math.min(20, parseInt($('cfg-auto-retries').value, 10) ?? 3))
+    };
+  }
+
+  function scheduleCommandPreview() {
+    clearTimeout(cfgState.previewTimer);
+    cfgState.previewTimer = setTimeout(() => {
+      const s = sel();
+      if (s && tab === 'config') updateCommandPreview(s);
+    }, 120);
+  }
+
+  async function updateCommandPreview(s) {
+    const payload = collectLaunchPayload(s);
+    try {
+      const r = await api('/api/preview-command', { method: 'POST', body: payload });
+      $('cfg-cmd-preview').textContent = r.command || '';
+      const stEl = $('cfg-java-status');
+      if (!payload.javaPath) {
+        stEl.textContent = '既定 Java を使用';
+        stEl.className = 'cfg-java-status is-ok';
+      } else if (r.javaValid) {
+        stEl.textContent = 'Java パス有効';
+        stEl.className = 'cfg-java-status is-ok';
+      } else {
+        stEl.textContent = '指定パスが見つかりません';
+        stEl.className = 'cfg-java-status is-err';
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function populateConfigJsonUI(data) {
+    const badge = $('cfg-file-badge');
+    badge.textContent = data.exists ? '保存済み' : '未作成 (保存で作成)';
+    badge.className = 'badge ' + (data.exists ? 'b-ONLINE' : 'b-SETUP');
+    $('cfg-file-path').textContent = data.path || '';
+    const warn = $('cfg-parse-warning');
+    if (data.parseError) {
+      warn.textContent = 'config.json の解析警告: ' + data.parseError + '（「JSON 直接編集」から修正してください）';
+      warn.hidden = false;
+    } else {
+      warn.hidden = true;
+    }
+    $('cfg-json-error').hidden = true;
+
+    const f = data.fields || {};
+    $('cj-name').value = f.ServerName ?? '';
+    $('cj-motd').value = f.MOTD ?? '';
+    $('cj-password').value = f.Password ?? '';
+    $('cj-max-players').value = f.MaxPlayers ?? 20;
+    $('cj-view-radius').value = f.MaxViewRadius ?? 16;
+    $('cj-world').value = f.World ?? 'default';
+    $('cj-gamemode').value = f.GameMode ?? 'Adventure';
+    $('cj-hardcore').value = f.HardcoreMode ?? 'None';
+    $('cj-req-perm').checked = !!f.RequireJoinPermission;
+    $('cj-tmp-tags').checked = !!f.DisplayTmpTagsInStrings;
+    $('cj-fb-enabled').checked = !!f.FallbackEnabled;
+    $('cj-fb-host').value = f.FallbackHost ?? '127.0.0.1';
+    $('cj-fb-port').value = f.FallbackPort ?? 5520;
+    syncFallbackInputs();
+
+    $('cfg-json-raw').value = data.rawJson || '';
+    cfgState.dirtyJson = false;
+    if (data.parseError) setConfigEditorMode('raw');
+  }
+
+  function setConfigEditorMode(m) {
+    cfgState.mode = m === 'raw' ? 'raw' : 'form';
+    for (const b of $('cfg-mode-seg').querySelectorAll('.seg-btn')) {
+      b.classList.toggle('is-active', b.dataset.cfgMode === cfgState.mode);
+    }
+    $('cfg-json-form').hidden = cfgState.mode === 'raw';
+    $('cfg-json-raw-wrap').hidden = cfgState.mode !== 'raw';
+  }
+
+  async function loadServerConfigTab(forceReload) {
+    const s = sel();
+    if (!s) return;
+    syncConfigRunningNotice();
+    if (!javaRuntimes.length) {
+      loadJavaRuntimes();
+    }
+    if (forceReload || cfgState.loadedForId !== s.id || !cfgState.dirtyLaunch) {
+      loadLaunchForm(s);
+    }
+    if (forceReload || cfgState.loadedForId !== s.id || !cfgState.dirtyJson) {
+      try {
+        const data = await api('/api/servers/' + enc(s.id) + '/config');
+        populateConfigJsonUI(data);
+        cfgState.loadedForId = s.id;
+      } catch (e) {
+        $('cfg-json-error').textContent = e.message;
+        $('cfg-json-error').hidden = false;
+      }
+    }
+  }
+
+  async function saveLaunchSettings(andRestart) {
+    const s = sel();
+    if (!s) return;
+    const errEl = $('cfg-launch-error');
+    errEl.hidden = true;
+    const payload = collectLaunchPayload(s);
+    delete payload.port;
+    try {
+      await api('/api/servers/' + enc(s.id), { method: 'PUT', body: payload });
+      cfgState.dirtyLaunch = false;
+      toast('起動設定を保存しました', 'ok');
+      if (andRestart && s.managed) {
+        await api('/api/servers/' + enc(s.id) + '/restart', { method: 'POST' });
+        toast('サーバーを再起動しています', 'ok');
+      }
+      await refresh(true);
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  }
+
+  async function saveConfigJson(andRestart) {
+    const s = sel();
+    if (!s) return;
+    const errEl = $('cfg-json-error');
+    errEl.hidden = true;
+    let body;
+    if (cfgState.mode === 'raw') {
+      body = { rawJson: $('cfg-json-raw').value };
+    } else {
+      body = {
+        fields: {
+          ServerName: $('cj-name').value,
+          MOTD: $('cj-motd').value,
+          Password: $('cj-password').value,
+          MaxPlayers: parseInt($('cj-max-players').value, 10) || 20,
+          MaxViewRadius: parseInt($('cj-view-radius').value, 10) || 16,
+          World: $('cj-world').value.trim() || 'default',
+          GameMode: $('cj-gamemode').value.trim() || 'Adventure',
+          HardcoreMode: $('cj-hardcore').value.trim() || 'None',
+          RequireJoinPermission: $('cj-req-perm').checked,
+          DisplayTmpTagsInStrings: $('cj-tmp-tags').checked,
+          FallbackEnabled: $('cj-fb-enabled').checked,
+          FallbackHost: $('cj-fb-host').value.trim() || '127.0.0.1',
+          FallbackPort: parseInt($('cj-fb-port').value, 10) || 5520
+        }
+      };
+    }
+    try {
+      const r = await api('/api/servers/' + enc(s.id) + '/config', { method: 'PUT', body });
+      populateConfigJsonUI(r);
+      toast('config.json を保存しました' + (r.restartRequired && !andRestart ? ' (次回起動時に反映)' : ''), 'ok');
+      if (andRestart && s.managed) {
+        await api('/api/servers/' + enc(s.id) + '/restart', { method: 'POST' });
+        toast('サーバーを再起動しています', 'ok');
+      }
+      await refresh(true);
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
   }
 
   // ------------------------------------------------------------------ selection / navigation / tabs
@@ -1077,8 +1439,18 @@
   }
 
   function selectServer(id, openDetail) {
+    const changed = selectedId !== id;
     openServerTab(id, true);
     if (openDetail) document.body.dataset.view = 'detail';
+    if (changed) {
+      cfgState.loadedForId = null;
+      cfgState.dirtyLaunch = false;
+      cfgState.dirtyJson = false;
+    }
+    if (tab === 'build') {
+      tab = 'live';
+      for (const b of $('tabs').querySelectorAll('.tab')) b.classList.toggle('is-active', b.dataset.tab === 'live');
+    }
     lastSig = '';
     render();
     if (layoutMode === 'tabs') connectConsole();
@@ -1267,10 +1639,26 @@
       act(() => api('/api/stop-all', { method: 'POST' }), '全停止を要求しました');
     }
   };
+  const restartAll = async (opts = {}) => {
+    const pendingOnly = !!opts.pendingOnly;
+    const staggerSeconds = opts.staggerSeconds || 0;
+    const targets = servers.filter((s) => s.managed && (!pendingOnly || (s.pending && s.pending.length)));
+    if (!targets.length) {
+      toast(pendingOnly ? '更新待ちの稼働中サーバーはありません' : '管理画面から起動中のサーバーはありません');
+      return;
+    }
+    const label = pendingOnly ? '更新待ちの稼働中サーバー (' + targets.length + '台)' : '管理画面から起動中のサーバー (' + targets.length + '台)';
+    if (!confirm(label + ' を再起動します。よろしいですか？')) return;
+    const r = await act(() => api('/api/restart-all', { method: 'POST', body: { staggerSeconds, pendingOnly } }));
+    if (r && r.restartResult) {
+      toast(r.restartResult.count + ' 台の再起動を要求しました' + (staggerSeconds > 0 ? ' (' + staggerSeconds + '秒間隔)' : ''), 'ok');
+    }
+  };
   $('btn-start-all').addEventListener('click', startAll);
   $('btn-start-all-2').addEventListener('click', startAll);
   $('btn-stop-all').addEventListener('click', stopAll);
   $('btn-stop-all-2').addEventListener('click', stopAll);
+  $('btn-restart-all').addEventListener('click', () => restartAll());
 
   function applyPinUi() {
     const b = $('btn-pin');
@@ -1342,9 +1730,10 @@
   });
 
   async function serverAction(id, a) {
-    if (a === 'start') await act(() => api('/api/servers/' + enc(id) + '/start', { method: 'POST' }), '起動しました');
+    if (a === 'start') await act(() => api('/api/servers/' + enc(id) + '/start', { method: 'POST' }), '起動を開始しました');
     else if (a === 'stop') await act(() => api('/api/servers/' + enc(id) + '/stop', { method: 'POST' }), '停止を要求しました');
     else if (a === 'restart') await act(() => api('/api/servers/' + enc(id) + '/restart', { method: 'POST' }), '再起動を要求しました');
+    else if (a === 'cancel-auto-restart') await act(() => api('/api/servers/' + enc(id) + '/cancel-auto-restart', { method: 'POST' }), '自動再起動を中止しました');
     else if (a === 'auth-dismiss') await act(() => api('/api/servers/' + enc(id) + '/auth-dismiss', { method: 'POST' }), '認証表示を閉じました');
     else if (a === 'provision') {
       const r = await act(() => api('/api/servers/' + enc(id) + '/provision', { method: 'POST' }));
@@ -1362,12 +1751,22 @@
     }
   });
 
-  // ------------------------------------------------------------------ events: header & tabs
+  // ------------------------------------------------------------------ events: header, banners, tabs
   $('act-start').addEventListener('click', () => { const s = sel(); if (s) serverAction(s.id, s.provisioned ? 'start' : 'provision'); });
   $('act-stop').addEventListener('click', () => { const s = sel(); if (s) serverAction(s.id, 'stop'); });
   $('act-restart').addEventListener('click', () => { const s = sel(); if (s) serverAction(s.id, 'restart'); });
   $('act-folder').addEventListener('click', () => { const s = sel(); if (s) act(() => api('/api/servers/' + enc(s.id) + '/open-folder', { method: 'POST' })); });
   $('act-edit').addEventListener('click', () => { const s = sel(); if (s) openModal(s.id); });
+
+  $('autorestart-now').addEventListener('click', () => { const s = sel(); if (s) serverAction(s.id, 'start'); });
+  $('autorestart-cancel').addEventListener('click', () => { const s = sel(); if (s) serverAction(s.id, 'cancel-auto-restart'); });
+  $('schedule-banner-open').addEventListener('click', () => openScheduleModal());
+  $('schedule-banner-cancel').addEventListener('click', async () => {
+    const id = $('schedule-banner').dataset.schedId;
+    if (id) {
+      await act(() => api('/api/schedules/' + enc(id) + '/cancel', { method: 'POST' }), '今回の定期再起動をスキップしました');
+    }
+  });
 
   $('tabs').addEventListener('click', (ev) => {
     const b = ev.target.closest('.tab');
@@ -1397,6 +1796,74 @@
     const a = ev.target.closest('a.lnk');
     if (a) { ev.preventDefault(); openExternal(a.dataset.url); }
   });
+
+  // ------------------------------------------------------------------ events: config view
+  $('cfg-java-pick').addEventListener('change', (ev) => {
+    if (ev.target.value) {
+      $('cfg-java-path').value = ev.target.value;
+      cfgState.dirtyLaunch = true;
+      scheduleCommandPreview();
+    }
+  });
+  $('cfg-java-reset').addEventListener('click', () => {
+    $('cfg-java-path').value = '';
+    $('cfg-java-pick').value = '';
+    cfgState.dirtyLaunch = true;
+    scheduleCommandPreview();
+  });
+  for (const id of ['cfg-java-path', 'cfg-min-ram', 'cfg-max-ram', 'cfg-jvm-args', 'cfg-server-args', 'cfg-auto-delay', 'cfg-auto-retries']) {
+    $(id).addEventListener('input', () => {
+      cfgState.dirtyLaunch = true;
+      scheduleCommandPreview();
+    });
+  }
+  $('cfg-allow-op').addEventListener('change', () => {
+    cfgState.dirtyLaunch = true;
+    scheduleCommandPreview();
+  });
+  $('cfg-auto-restart').addEventListener('change', () => {
+    cfgState.dirtyLaunch = true;
+    syncAutoRestartInputs();
+  });
+  $('cfg-launch-reload').addEventListener('click', () => {
+    const s = sel();
+    if (s) loadLaunchForm(s);
+  });
+  $('cfg-launch-save').addEventListener('click', () => saveLaunchSettings(false));
+  $('cfg-launch-save-restart').addEventListener('click', () => saveLaunchSettings(true));
+
+  $('cfg-mode-seg').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-cfg-mode]');
+    if (!b) return;
+    setConfigEditorMode(b.dataset.cfgMode);
+  });
+  $('cj-fb-enabled').addEventListener('change', () => {
+    cfgState.dirtyJson = true;
+    syncFallbackInputs();
+  });
+  for (const id of ['cj-name', 'cj-motd', 'cj-password', 'cj-max-players', 'cj-view-radius', 'cj-world', 'cj-gamemode', 'cj-hardcore', 'cj-fb-host', 'cj-fb-port', 'cfg-json-raw']) {
+    $(id).addEventListener('input', () => { cfgState.dirtyJson = true; });
+  }
+  for (const id of ['cj-req-perm', 'cj-tmp-tags']) {
+    $(id).addEventListener('change', () => { cfgState.dirtyJson = true; });
+  }
+  $('cfg-json-reload').addEventListener('click', () => {
+    cfgState.dirtyJson = false;
+    loadServerConfigTab(true);
+  });
+  $('cfg-json-format').addEventListener('click', () => {
+    const errEl = $('cfg-json-error');
+    errEl.hidden = true;
+    try {
+      const parsed = JSON.parse($('cfg-json-raw').value);
+      $('cfg-json-raw').value = JSON.stringify(parsed, null, 2) + '\n';
+    } catch (e) {
+      errEl.textContent = 'JSON 構文エラー: ' + e.message;
+      errEl.hidden = false;
+    }
+  });
+  $('cfg-json-save').addEventListener('click', () => saveConfigJson(false));
+  $('cfg-json-save-restart').addEventListener('click', () => saveConfigJson(true));
 
   // ------------------------------------------------------------------ events: console toolbar
   $('lv-seg').addEventListener('click', (ev) => {
@@ -1546,8 +2013,15 @@
 
   function defaultRam(profile) { return (profile === 'default' || profile === 'lobby') ? 4096 : 3072; }
 
+  function setAccentInputs(hex) {
+    const clean = /^#[0-9A-Fa-f]{6}$/.test(hex || '') ? hex : '#38BDF8';
+    $('f-accent').value = clean;
+    $('f-accent-text').value = clean.toUpperCase();
+  }
+
   function openModal(id) {
     modalEditId = id;
+    if (!javaRuntimes.length) loadJavaRuntimes();
     const s = id ? servers.find((x) => x.id === id) : null;
     for (const opt of Array.from($('f-profile').querySelectorAll('option[data-dyn="1"]'))) opt.remove();
     $('modal-title').textContent = s ? 'サーバー編集 - ' + s.name : 'サーバー追加';
@@ -1556,14 +2030,31 @@
     const profileVal = s ? s.profile : 'custom';
     ensureProfileOption(profileVal);
     $('f-profile').value = profileVal;
+    setAccentInputs(s ? s.accent : accentFor($('f-cat').value, profileVal));
+    const locked = !!(s && isRunning(s));
     $('f-folder').value = s ? s.folder : '';
     $('f-folder').placeholder = '空欄で自動';
+    $('f-folder').disabled = locked;
+    $('f-folder').title = locked ? '稼働中は変更できません' : '';
     $('f-port').value = s ? s.port : nextPort;
+    $('f-port').disabled = locked;
+    $('f-port').title = locked ? '稼働中は変更できません' : '';
     $('f-min').value = s ? s.minRamMb : defaultRam(profileVal);
     $('f-max').value = s ? s.maxRamMb : defaultRam(profileVal);
     $('f-prov-wrap').hidden = !!s;
     $('f-prov').checked = true;
+
+    $('f-java-path').value = s ? (s.javaPath || '') : '';
+    $('f-jvm-args').value = s ? (s.jvmArgs || '') : '';
+    $('f-server-args').value = s ? (s.serverArgs || '') : '';
+    $('f-allow-op').checked = s ? (s.allowOp !== false) : true;
+    $('f-auto-restart').checked = s ? !!s.autoRestart : false;
+    $('f-auto-delay').value = s ? (s.autoRestartDelaySec || 5) : 5;
+    $('f-auto-retries').value = s ? (s.autoRestartMaxRetries ?? 3) : 3;
+    $('f-adv-details').open = !!(s && (s.javaPath || s.jvmArgs || s.serverArgs || s.autoRestart || s.allowOp === false));
+
     $('f-delete').hidden = !s;
+    $('f-open-cfg').hidden = !s;
     setLabel($('f-delete'), '削除');
     $('f-delete').classList.remove('is-armed');
     $('modal-error').hidden = true;
@@ -1576,16 +2067,37 @@
     modalEditId = null;
   }
 
+  $('f-accent').addEventListener('input', (ev) => {
+    $('f-accent-text').value = ev.target.value.toUpperCase();
+  });
+  $('f-accent-text').addEventListener('input', (ev) => {
+    if (/^#[0-9A-Fa-f]{6}$/.test(ev.target.value.trim())) {
+      $('f-accent').value = ev.target.value.trim();
+    }
+  });
+
   $('f-cat').addEventListener('change', () => {
     const v = $('f-cat').value;
     $('f-cat-custom-wrap').hidden = v !== CUSTOM;
-    const same = servers.find((s) => s.category === v);
-    const p = same ? same.profile : (v.toLowerCase() === 'lobby' ? 'lobby' : 'custom');
-    ensureProfileOption(p);
-    $('f-profile').value = p;
     if (!modalEditId) {
+      const same = servers.find((s) => s.category === v);
+      const p = same ? same.profile : (v.toLowerCase() === 'lobby' ? 'lobby' : 'custom');
+      ensureProfileOption(p);
+      $('f-profile').value = p;
       $('f-min').value = defaultRam(p);
       $('f-max').value = defaultRam(p);
+      setAccentInputs(accentFor(v === CUSTOM ? 'custom' : v, p));
+    }
+  });
+  $('f-open-cfg').addEventListener('click', () => {
+    const id = modalEditId;
+    closeModal();
+    if (id) {
+      openServerTab(id, true);
+      document.body.dataset.view = 'detail';
+      layoutMode = 'tabs';
+      localStorage.setItem('hsm.layout', 'tabs');
+      setTab('config');
     }
   });
   $('f-cancel').addEventListener('click', closeModal);
@@ -1634,6 +2146,8 @@
     if (category === CUSTOM) category = $('f-cat-custom').value.trim();
     if (!category) { showModalError('カテゴリ名を入力してください'); return; }
     const profile = $('f-profile').value;
+    const accentRaw = $('f-accent-text').value.trim();
+    const accent = /^#[0-9A-Fa-f]{6}$/.test(accentRaw) ? accentRaw.toUpperCase() : accentFor(category, profile);
     const body = {
       name: $('f-name').value.trim(),
       category,
@@ -1641,13 +2155,28 @@
       port: parseInt($('f-port').value, 10),
       minRamMb: parseInt($('f-min').value, 10),
       maxRamMb: parseInt($('f-max').value, 10),
-      accent: accentFor(category, profile)
+      accent,
+      javaPath: $('f-java-path').value.trim(),
+      jvmArgs: $('f-jvm-args').value.trim(),
+      serverArgs: $('f-server-args').value.trim(),
+      allowOp: $('f-allow-op').checked,
+      autoRestart: $('f-auto-restart').checked,
+      autoRestartDelaySec: Math.max(1, Math.min(300, parseInt($('f-auto-delay').value, 10) || 5)),
+      autoRestartMaxRetries: Math.max(0, Math.min(20, parseInt($('f-auto-retries').value, 10) ?? 3))
     };
     const folder = $('f-folder').value.trim();
     if (folder) body.folder = folder;
+    if (modalEditId) {
+      const orig = servers.find((x) => x.id === modalEditId);
+      if (orig && isRunning(orig)) {
+        delete body.folder;
+        delete body.port;
+      }
+    }
     try {
       if (modalEditId) {
         await api('/api/servers/' + enc(modalEditId), { method: 'PUT', body });
+        cfgState.loadedForId = null;
         toast('保存しました', 'ok');
       } else {
         body.provision = $('f-prov').checked;
@@ -1666,6 +2195,200 @@
       connectConsole();
     } catch (e) {
       showModalError(e.message);
+    }
+  });
+
+  // ------------------------------------------------------------------ schedules & bulk restart modal
+  function openScheduleModal() {
+    $('sched-form').hidden = true;
+    $('sched-error').hidden = true;
+    renderScheduleModalList();
+    $('schedule-modal').hidden = false;
+  }
+
+  function closeScheduleModal() {
+    $('schedule-modal').hidden = true;
+    schedEditId = null;
+  }
+
+  function renderScheduleModalList() {
+    const listEl = $('sched-list');
+    if (!schedules.length) {
+      listEl.innerHTML = '<div class="empty-note" style="padding:12px;">スケジュールは未登録です。「スケジュール追加」から毎日定時または一定間隔の自動再起動を作成できます。</div>';
+      return;
+    }
+    const now = Date.now();
+    let h = '';
+    for (const sc of schedules) {
+      const kindTxt = sc.kind === 'interval' ? fmtIntervalMin(sc.intervalMinutes) : ('毎日 ' + sc.time);
+      let targetTxt = '稼働中の全サーバー';
+      if (sc.targetMode === 'selected') {
+        const names = (sc.serverIds || []).map((id) => {
+          const sv = servers.find((x) => x.id === id);
+          return sv ? sv.name : id;
+        });
+        targetTxt = names.length ? names.join(', ') : '未選択';
+      }
+      const nextTxt = (sc.enabled && sc.nextRunAtMs > 0)
+        ? (fmtClock(sc.nextRunAtMs) + ' (あと ' + fmtUptime(Math.max(0, Math.floor((sc.nextRunAtMs - now) / 1000))) + ')')
+        : '無効';
+      const warnTxt = sc.warnSeconds > 0 ? (sc.warnSeconds + '秒前通知') : '通知なし';
+      const staggerTxt = sc.staggerSeconds > 0 ? (sc.staggerSeconds + '秒順次') : '同時';
+
+      h += '<div class="sched-item' + (sc.warningActive ? ' is-countdown' : '') + '" data-sched-id="' + esc(sc.id) + '">' +
+        '<div class="sched-item-top">' +
+          '<input type="checkbox" data-s-act="toggle" ' + (sc.enabled ? 'checked' : '') + ' aria-label="有効化">' +
+          '<span class="sched-item-name">' + esc(sc.name) + '</span>' +
+          '<span class="badge ' + (sc.warningActive ? 'b-PENDING' : (sc.enabled ? 'b-ONLINE' : '')) + '">' +
+            (sc.warningActive ? 'カウントダウン中' : (sc.enabled ? '有効' : '停止中')) +
+          '</span>' +
+          '<div class="sched-item-actions">' +
+            (sc.warningActive ? '<button class="btn btn-sm btn-warn" type="button" data-s-act="cancel">スキップ</button>' : '') +
+            '<button class="btn btn-sm" type="button" data-s-act="run">' + ic('play') + '<span>今すぐ実行</span></button>' +
+            '<button class="btn btn-sm" type="button" data-s-act="edit">' + ic('gear') + '<span>編集</span></button>' +
+            '<button class="btn btn-sm btn-danger" type="button" data-s-act="delete">' + ic('trash') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="sched-item-meta">' +
+          '<span>周期: <b class="mono">' + esc(kindTxt) + '</b></span>' +
+          '<span>対象: <b>' + esc(targetTxt) + '</b></span>' +
+          '<span>' + esc(warnTxt) + ' / ' + esc(staggerTxt) + '</span>' +
+          '<span>次回: <b class="mono" data-sched-next="' + esc(sc.id) + '">' + esc(nextTxt) + '</b></span>' +
+          (sc.lastStatus ? '<span>結果: ' + esc(sc.lastStatus) + '</span>' : '') +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = h;
+  }
+
+  function syncScheduleFormFields() {
+    const isInterval = $('sf-kind').value === 'interval';
+    $('sf-time-wrap').hidden = isInterval;
+    $('sf-interval-wrap').hidden = !isInterval;
+    $('sf-servers-wrap').hidden = $('sf-target-mode').value !== 'selected';
+  }
+
+  function openScheduleEditor(sc) {
+    schedEditId = sc ? sc.id : null;
+    $('sched-form-title').textContent = sc ? ('スケジュール編集 - ' + sc.name) : '新しいスケジュール';
+    $('sf-name').value = sc ? sc.name : '深夜定期再起動';
+    $('sf-kind').value = sc ? sc.kind : 'daily';
+    $('sf-time').value = sc ? sc.time : '04:00';
+    $('sf-interval').value = sc ? sc.intervalMinutes : 360;
+    $('sf-target-mode').value = sc ? sc.targetMode : 'all-running';
+    $('sf-only-running').checked = sc ? sc.onlyIfRunning !== false : true;
+    $('sf-warn-sec').value = sc ? sc.warnSeconds : 60;
+    $('sf-stagger').value = sc ? sc.staggerSeconds : 0;
+    $('sf-warn-cmd').value = sc ? sc.warnCommand : '/say サーバーは {sec} 秒後に定期再起動します';
+    $('sf-enabled').checked = sc ? !!sc.enabled : true;
+
+    const picked = new Set(sc && Array.isArray(sc.serverIds) ? sc.serverIds : []);
+    $('sf-servers-list').innerHTML = servers.map((sv) =>
+      '<label><input type="checkbox" value="' + esc(sv.id) + '" ' + (picked.has(sv.id) ? 'checked' : '') + '><span>' + esc(sv.name) + ' (:' + sv.port + ')</span></label>'
+    ).join('');
+    syncScheduleFormFields();
+    $('sched-error').hidden = true;
+    $('sched-form').hidden = false;
+    $('sf-name').focus();
+  }
+
+  $('btn-schedules').addEventListener('click', openScheduleModal);
+  $('sched-close').addEventListener('click', closeScheduleModal);
+  $('schedule-modal').addEventListener('mousedown', (ev) => {
+    if (ev.target === $('schedule-modal')) closeScheduleModal();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('schedule-modal').hidden) closeScheduleModal();
+  });
+
+  $('bulk-start-all').addEventListener('click', startAll);
+  $('bulk-stop-all').addEventListener('click', stopAll);
+  $('bulk-restart-all').addEventListener('click', () => {
+    restartAll({ staggerSeconds: parseInt($('bulk-stagger').value, 10) || 0, pendingOnly: false });
+  });
+  $('bulk-restart-pending').addEventListener('click', () => {
+    restartAll({ staggerSeconds: parseInt($('bulk-stagger').value, 10) || 0, pendingOnly: true });
+  });
+
+  $('sched-new-btn').addEventListener('click', () => openScheduleEditor(null));
+  $('sched-form-cancel').addEventListener('click', () => { $('sched-form').hidden = true; schedEditId = null; });
+  $('sched-form-reset').addEventListener('click', () => { $('sched-form').hidden = true; schedEditId = null; });
+  $('sf-kind').addEventListener('change', syncScheduleFormFields);
+  $('sf-target-mode').addEventListener('change', syncScheduleFormFields);
+
+  $('sched-list').addEventListener('click', async (ev) => {
+    const item = ev.target.closest('.sched-item[data-sched-id]');
+    if (!item) return;
+    const id = item.dataset.schedId;
+    const sc = schedules.find((x) => x.id === id);
+    if (!sc) return;
+
+    if (ev.target.matches('input[data-s-act="toggle"]')) {
+      const enabled = ev.target.checked;
+      await act(() => api('/api/schedules/' + enc(id), { method: 'PUT', body: { enabled } }), enabled ? 'スケジュールを有効化しました' : 'スケジュールを停止しました');
+      return;
+    }
+    const btn = ev.target.closest('button[data-s-act]');
+    if (!btn) return;
+    const a = btn.dataset.sAct;
+    if (a === 'edit') {
+      openScheduleEditor(sc);
+    } else if (a === 'run') {
+      if (confirm('スケジュール「' + sc.name + '」を今すぐ実行しますか？')) {
+        const r = await act(() => api('/api/schedules/' + enc(id) + '/run', { method: 'POST' }));
+        if (r) toast('実行しました: ' + (r.status || ''), 'ok');
+      }
+    } else if (a === 'cancel') {
+      await act(() => api('/api/schedules/' + enc(id) + '/cancel', { method: 'POST' }), '今回の実行をスキップしました');
+    } else if (a === 'delete') {
+      if (confirm('スケジュール「' + sc.name + '」を削除しますか？')) {
+        await act(() => api('/api/schedules/' + enc(id), { method: 'DELETE' }), 'スケジュールを削除しました');
+        if (schedEditId === id) {
+          $('sched-form').hidden = true;
+          schedEditId = null;
+        }
+      }
+    }
+  });
+
+  $('sched-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const errEl = $('sched-error');
+    errEl.hidden = true;
+    const targetMode = $('sf-target-mode').value;
+    const serverIds = Array.from($('sf-servers-list').querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
+    if (targetMode === 'selected' && !serverIds.length) {
+      errEl.textContent = '対象サーバーを 1 つ以上選択してください';
+      errEl.hidden = false;
+      return;
+    }
+    const body = {
+      name: $('sf-name').value.trim() || '定期再起動',
+      kind: $('sf-kind').value,
+      time: $('sf-time').value || '04:00',
+      intervalMinutes: Math.max(5, Math.min(10080, parseInt($('sf-interval').value, 10) || 360)),
+      targetMode,
+      serverIds,
+      onlyIfRunning: $('sf-only-running').checked,
+      warnSeconds: Math.max(0, Math.min(600, parseInt($('sf-warn-sec').value, 10) || 0)),
+      staggerSeconds: Math.max(0, Math.min(600, parseInt($('sf-stagger').value, 10) || 0)),
+      warnCommand: $('sf-warn-cmd').value.trim(),
+      enabled: $('sf-enabled').checked
+    };
+    try {
+      if (schedEditId) {
+        await api('/api/schedules/' + enc(schedEditId), { method: 'PUT', body });
+        toast('スケジュールを更新しました', 'ok');
+      } else {
+        await api('/api/schedules', { method: 'POST', body });
+        toast('スケジュールを追加しました', 'ok');
+      }
+      $('sched-form').hidden = true;
+      schedEditId = null;
+      await refresh(true);
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
     }
   });
 
@@ -1730,6 +2453,11 @@
         if (d && typeof d.appTitle === 'string') {
           applyAppTitle(d.appTitle);
         }
+        if (d && Array.isArray(d.schedules)) {
+          schedules = d.schedules;
+          renderScheduleBanner();
+          if (!$('schedule-modal').hidden) renderScheduleModalList();
+        }
       } catch (e) { /* ignore */ }
     });
   }
@@ -1743,7 +2471,7 @@
     }
     const qView = params.get('view');
     document.body.dataset.view = qView === 'list' ? 'list' : ((qView === 'detail' || params.get('server') || layoutMode === 'multi') ? 'detail' : 'list');
-    if (params.get('tab') === 'history' || params.get('tab') === 'build') tab = params.get('tab');
+    if (params.get('tab') === 'history' || params.get('tab') === 'build' || params.get('tab') === 'config') tab = params.get('tab');
     await refresh(true);
     if (params.get('server') && servers.some((s) => s.id === params.get('server'))) {
       selectedId = params.get('server');
@@ -1751,6 +2479,7 @@
     }
     for (const b of $('tabs').querySelectorAll('.tab')) b.classList.toggle('is-active', b.dataset.tab === tab);
     setMode(wanted, true);
+    loadJavaRuntimes();
     if (IS_APP && pinned) api('/api/window/topmost', { method: 'POST', body: { on: true } }).catch(() => {});
     connectEvents();
     setInterval(() => refresh(false), 2000);

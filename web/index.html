@@ -59,6 +59,7 @@
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5M3 16.5l9 5 9-5"/></symbol>
   <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M5 9h4V5M19 15h-4v4M9 9 4 4M15 15l5 5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="var(--bg)"/><circle cx="16" cy="12" r="2" fill="var(--bg)"/><circle cx="10" cy="18" r="2" fill="var(--bg)"/></symbol>
 </svg>
 
 <!-- ===== Compact mini dock ===== -->
@@ -96,8 +97,10 @@
         <div class="fleet-ctrl">
           <div class="side-sub" id="panel-summary">稼働 0 / 0</div>
           <div class="side-bulk">
+            <button class="icon-btn" id="btn-schedules" type="button" aria-label="スケジュール・一括管理" title="一括・スケジュール再起動"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></button>
             <button class="icon-btn" id="btn-app-settings" type="button" aria-label="管理ツール設定" title="管理ツール設定"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></button>
             <button class="icon-btn icon-ok" id="btn-start-all-2" type="button" aria-label="全起動" title="全起動"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+            <button class="icon-btn" id="btn-restart-all" type="button" aria-label="一括再起動" title="稼働中のサーバーを一括再起動"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg></button>
             <button class="icon-btn icon-warn" id="btn-stop-all-2" type="button" aria-label="全停止" title="全停止"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></button>
           </div>
         </div>
@@ -161,6 +164,30 @@
       <div class="meta" id="mh-meta"></div>
     </header>
 
+    <div class="status-banner" id="autorestart-banner" hidden>
+      <span class="auth-ic"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg></span>
+      <div class="auth-text">
+        <strong id="autorestart-title">自動再起動を待機中</strong>
+        <span id="autorestart-desc"></span>
+      </div>
+      <div class="auth-actions">
+        <button class="btn btn-ok" id="autorestart-now" type="button"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>今すぐ起動</span></button>
+        <button class="btn" id="autorestart-cancel" type="button"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg><span>自動再起動を中止</span></button>
+      </div>
+    </div>
+
+    <div class="status-banner" id="schedule-banner" hidden>
+      <span class="auth-ic"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span>
+      <div class="auth-text">
+        <strong id="schedule-banner-title">定期再起動カウントダウン中</strong>
+        <span id="schedule-banner-desc"></span>
+      </div>
+      <div class="auth-actions">
+        <button class="btn" id="schedule-banner-open" type="button"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>一覧</span></button>
+        <button class="btn btn-warn" id="schedule-banner-cancel" type="button"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg><span>今回をスキップ</span></button>
+      </div>
+    </div>
+
     <div class="auth-banner" id="auth-banner" hidden>
       <span class="auth-ic"><svg class="i" aria-hidden="true"><use href="#i-key"/></svg></span>
       <div class="auth-text">
@@ -177,6 +204,7 @@
     <nav class="tabs" id="tabs">
       <button class="tab is-active" data-tab="live" type="button"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg><span>リアルタイムログ</span></button>
       <button class="tab" data-tab="history" type="button"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg><span>過去ログ</span></button>
+      <button class="tab" data-tab="config" type="button"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>サーバー設定</span></button>
       <button class="tab" data-tab="build" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-package"/></svg><span>ビルドログ</span></button>
     </nav>
 
@@ -203,6 +231,186 @@
     </div>
 
     <div class="console" id="console" tabindex="0" aria-live="off"></div>
+
+    <!-- ===== Server config & launch arguments view ===== -->
+    <div class="config-view" id="config-view" hidden>
+      <div class="cfg-notice" id="cfg-running-note" hidden>
+        <span class="cfg-notice-ic"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg></span>
+        <span>このサーバーは現在稼働中です。起動引数や <code class="mono">config.json</code> の変更は、次回の起動／再起動後から反映されます。</span>
+      </div>
+
+      <!-- Launch args & Java / Auto-restart -->
+      <section class="cfg-card">
+        <div class="cfg-card-head">
+          <div class="cfg-card-title">
+            <svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>
+            <div>
+              <h3>起動設定・Java / JVM・自動再起動</h3>
+              <p class="cfg-card-sub">このサーバー専用の Java 実行環境、RAM、起動引数、クラッシュ時自動復旧を設定します。</p>
+            </div>
+          </div>
+          <div class="cfg-card-actions">
+            <button class="btn btn-sm" id="cfg-launch-reload" type="button"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>リセット</span></button>
+            <button class="btn btn-sm btn-primary" id="cfg-launch-save" type="button"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>起動設定を保存</span></button>
+            <button class="btn btn-sm btn-warn" id="cfg-launch-save-restart" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>保存して再起動</span></button>
+          </div>
+        </div>
+
+        <form class="form-grid" id="cfg-launch-form" autocomplete="off">
+          <label class="field span2">
+            <span class="field-label-row">
+              <span>Java 実行ファイルパス (java.exe)</span>
+              <span class="cfg-java-status" id="cfg-java-status"></span>
+            </span>
+            <div class="input-combo">
+              <input class="input mono" id="cfg-java-path" type="text" placeholder="空欄でマネージャー既定の Java を使用">
+              <select class="input cfg-java-pick" id="cfg-java-pick" aria-label="検出済みJavaを選択">
+                <option value="">検出済み Java から選択…</option>
+              </select>
+              <button class="btn btn-sm" id="cfg-java-reset" type="button">既定</button>
+            </div>
+            <span class="field-hint">空欄の場合は実行中のマネージャーと同じ JDK が使われます。サーバー別に異なる JDK を使う場合にパスを指定してください。</span>
+          </label>
+
+          <label class="field"><span>最小 RAM (-Xms, MB)</span>
+            <input class="input mono" id="cfg-min-ram" type="number" min="512" max="262144" step="256" required>
+          </label>
+          <label class="field"><span>最大 RAM (-Xmx, MB)</span>
+            <input class="input mono" id="cfg-max-ram" type="number" min="512" max="262144" step="256" required>
+          </label>
+
+          <label class="field span2"><span>JVM 引数 (-jar より前に渡す引数)</span>
+            <input class="input mono" id="cfg-jvm-args" type="text" placeholder="例: -XX:+UseG1GC -Dfile.encoding=UTF-8">
+          </label>
+
+          <label class="field span2"><span>サーバー追加引数 (HytaleServer.jar に渡す引数)</span>
+            <input class="input mono" id="cfg-server-args" type="text" placeholder="例: --backup --auth-mode authenticated">
+            <span class="field-hint"><code class="mono">--assets</code> と <code class="mono">--bind</code> は指定がなければ自動で付与されます。</span>
+          </label>
+
+          <label class="check span2">
+            <input id="cfg-allow-op" type="checkbox">
+            <span><code class="mono">--allow-op</code> を自動付与する</span>
+          </label>
+
+          <div class="field span2">
+            <span>起動コマンド プレビュー</span>
+            <pre class="cmd-preview" id="cfg-cmd-preview"></pre>
+          </div>
+
+          <div class="cfg-subbox span2">
+            <label class="check">
+              <input id="cfg-auto-restart" type="checkbox">
+              <span><strong>クラッシュ時に自動再起動する</strong> (終了コード 0・手動停止以外の異常終了を自動復旧)</span>
+            </label>
+            <div class="cfg-subbox-grid" id="cfg-auto-restart-opts">
+              <label class="field"><span>再起動までの待機 (秒)</span>
+                <input class="input mono" id="cfg-auto-delay" type="number" min="1" max="300" value="5">
+              </label>
+              <label class="field"><span>10分以内の連続失敗停止上限 (回)</span>
+                <input class="input mono" id="cfg-auto-retries" type="number" min="0" max="20" value="3">
+                <span class="field-hint">0 を指定すると回数無制限で復旧を試みます。</span>
+              </label>
+            </div>
+          </div>
+        </form>
+        <div class="modal-error" id="cfg-launch-error" hidden></div>
+      </section>
+
+      <!-- Hytale config.json editor -->
+      <section class="cfg-card">
+        <div class="cfg-card-head">
+          <div class="cfg-card-title">
+            <svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>
+            <div>
+              <h3>Hytale <code class="mono">config.json</code> 設定 <span class="badge" id="cfg-file-badge"></span></h3>
+              <p class="cfg-card-sub" id="cfg-file-path"></p>
+            </div>
+          </div>
+          <div class="cfg-card-actions">
+            <div class="seg" id="cfg-mode-seg" role="group" aria-label="config.json 編集モード">
+              <button class="seg-btn is-active" data-cfg-mode="form" type="button">フォーム</button>
+              <button class="seg-btn" data-cfg-mode="raw" type="button">JSON 直接編集</button>
+            </div>
+            <button class="btn btn-sm" id="cfg-json-reload" type="button"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>再読込</span></button>
+            <button class="btn btn-sm btn-primary" id="cfg-json-save" type="button"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>config.json を保存</span></button>
+            <button class="btn btn-sm btn-warn" id="cfg-json-save-restart" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>保存して再起動</span></button>
+          </div>
+        </div>
+
+        <div class="modal-error" id="cfg-parse-warning" hidden></div>
+
+        <form class="form-grid" id="cfg-json-form" autocomplete="off">
+          <label class="field span2"><span>ServerName (サーバー名)</span>
+            <input class="input" id="cj-name" type="text" placeholder="Hytale Server">
+          </label>
+          <label class="field span2"><span>MOTD (説明メッセージ)</span>
+            <input class="input" id="cj-motd" type="text" placeholder="">
+          </label>
+          <label class="field"><span>Password (接続パスワード)</span>
+            <input class="input" id="cj-password" type="text" placeholder="空欄で公開">
+          </label>
+          <label class="field"><span>MaxPlayers (最大プレイヤー数)</span>
+            <input class="input mono" id="cj-max-players" type="number" min="1" max="10000" required>
+          </label>
+          <label class="field"><span>MaxViewRadius (最大描画距離)</span>
+            <input class="input mono" id="cj-view-radius" type="number" min="1" max="128" required>
+          </label>
+          <label class="field"><span>Defaults.World (ワールド名)</span>
+            <input class="input mono" id="cj-world" type="text" placeholder="default">
+          </label>
+          <label class="field"><span>Defaults.GameMode</span>
+            <input class="input" id="cj-gamemode" type="text" list="gamemode-list" placeholder="Adventure">
+            <datalist id="gamemode-list">
+              <option value="Adventure">
+              <option value="Creative">
+            </datalist>
+          </label>
+          <label class="field"><span>Defaults.HardcoreMode</span>
+            <input class="input" id="cj-hardcore" type="text" list="hardcore-list" placeholder="None">
+            <datalist id="hardcore-list">
+              <option value="None">
+              <option value="Normal">
+              <option value="Hardcore">
+            </datalist>
+          </label>
+          <label class="check">
+            <input id="cj-req-perm" type="checkbox">
+            <span>RequireJoinPermission (参加権限を必須にする)</span>
+          </label>
+          <label class="check">
+            <input id="cj-tmp-tags" type="checkbox">
+            <span>DisplayTmpTagsInStrings</span>
+          </label>
+          <div class="cfg-subbox span2">
+            <label class="check">
+              <input id="cj-fb-enabled" type="checkbox">
+              <span><strong>FallbackServer を設定する</strong> (切断・転送失敗時のフォールバック先)</span>
+            </label>
+            <div class="cfg-subbox-grid" id="cj-fb-opts">
+              <label class="field"><span>Host</span>
+                <input class="input mono" id="cj-fb-host" type="text" placeholder="127.0.0.1">
+              </label>
+              <label class="field"><span>Port</span>
+                <input class="input mono" id="cj-fb-port" type="number" min="1" max="65535" placeholder="5520">
+              </label>
+            </div>
+          </div>
+          <span class="field-hint span2">フォーム保存時は既存 <code class="mono">config.json</code> の <code class="mono">Modules</code> / <code class="mono">Mods</code> / <code class="mono">Backup</code> などのその他項目をそのまま保持して更新します。</span>
+        </form>
+
+        <div id="cfg-json-raw-wrap" hidden>
+          <div class="cfg-raw-bar">
+            <button class="chip-btn" id="cfg-json-format" type="button">JSON 整形</button>
+            <span class="field-hint">すべてのフィールドを直接編集できます。保存時に JSON 構文チェックを実行します。</span>
+          </div>
+          <textarea class="input mono cfg-raw-area" id="cfg-json-raw" spellcheck="false"></textarea>
+        </div>
+
+        <div class="modal-error" id="cfg-json-error" hidden></div>
+      </section>
+    </div>
+
     <div class="multi-grid" id="multi-grid" data-cols="auto" hidden></div>
 
     <footer class="cmdbar" id="cmdbar">
@@ -221,7 +429,7 @@
   </main>
 </div>
 
-<!-- ===== Add / Edit modal ===== -->
+<!-- ===== Add / Edit server modal ===== -->
 <div class="modal-back" id="modal" hidden>
   <form class="modal" id="modal-form" autocomplete="off">
     <h2><span class="modal-ic"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg></span><span id="modal-title">サーバー追加</span></h2>
@@ -244,6 +452,12 @@
           <option value="arena">arena</option>
         </select>
       </label>
+      <label class="field"><span>アクセントカラー</span>
+        <div class="color-row">
+          <input class="color-input" id="f-accent" type="color" value="#38BDF8">
+          <input class="input mono" id="f-accent-text" type="text" value="#38BDF8" maxlength="16">
+        </div>
+      </label>
       <label class="field"><span>フォルダ名</span>
         <input class="input" id="f-folder" type="text" placeholder="空欄で自動">
       </label>
@@ -260,15 +474,144 @@
         <input id="f-prov" type="checkbox" checked>
         <span>作成と同時にセットアップ (JARのハードリンクとMod配置)</span>
       </label>
+
+      <details class="adv-details span2" id="f-adv-details">
+        <summary>詳細設定 (Java パス・JVM/起動引数・クラッシュ時自動再起動)</summary>
+        <div class="form-grid adv-grid">
+          <label class="field span2"><span>Java 実行ファイルパス</span>
+            <input class="input mono" id="f-java-path" type="text" list="java-runtime-list" placeholder="空欄でマネージャー既定の Java を使用">
+          </label>
+          <label class="field span2"><span>JVM 引数</span>
+            <input class="input mono" id="f-jvm-args" type="text" placeholder="例: -XX:+UseG1GC">
+          </label>
+          <label class="field span2"><span>サーバー追加引数</span>
+            <input class="input mono" id="f-server-args" type="text" placeholder="例: --backup">
+          </label>
+          <label class="check span2">
+            <input id="f-allow-op" type="checkbox" checked>
+            <span><code class="mono">--allow-op</code> を自動付与</span>
+          </label>
+          <label class="check span2">
+            <input id="f-auto-restart" type="checkbox">
+            <span>クラッシュ時に自動再起動する</span>
+          </label>
+          <label class="field"><span>自動再起動待機 (秒)</span>
+            <input class="input mono" id="f-auto-delay" type="number" min="1" max="300" value="5">
+          </label>
+          <label class="field"><span>10分以内の上限回数 (0=無制限)</span>
+            <input class="input mono" id="f-auto-retries" type="number" min="0" max="20" value="3">
+          </label>
+        </div>
+      </details>
     </div>
+    <datalist id="java-runtime-list"></datalist>
     <div class="modal-error" id="modal-error" hidden></div>
     <div class="modal-actions">
       <button class="btn btn-danger" id="f-delete" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span>削除</span></button>
+      <button class="btn" id="f-open-cfg" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>config.json 編集へ</span></button>
       <div class="dock-spacer"></div>
       <button class="btn" id="f-cancel" type="button"><span>キャンセル</span></button>
       <button class="btn btn-primary" id="f-save" type="submit"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
     </div>
   </form>
+</div>
+
+<!-- ===== Schedules & Bulk Restart modal ===== -->
+<div class="modal-back" id="schedule-modal" hidden>
+  <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="sched-modal-title">
+    <div class="modal-head-row">
+      <h2 id="sched-modal-title"><span class="modal-ic"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></span><span>一括操作・スケジュール再起動</span></h2>
+      <button class="icon-btn" id="sched-close" type="button" aria-label="閉じる"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+
+    <div class="sched-bulk-box">
+      <div class="sched-bulk-top">
+        <div class="sched-bulk-info">
+          <strong>一括操作 (フリート全体)</strong>
+          <span>管理下で稼働中のサーバーをまとめて再起動・停止、または更新待ちサーバーのみ再起動できます。</span>
+        </div>
+        <label class="sched-stagger-lbl">
+          <span>順次間隔</span>
+          <select class="input mono sched-stagger-sel" id="bulk-stagger">
+            <option value="0">同時</option>
+            <option value="5">5秒ごと</option>
+            <option value="15">15秒ごと</option>
+            <option value="30">30秒ごと</option>
+            <option value="60">60秒ごと</option>
+          </select>
+        </label>
+      </div>
+      <div class="sched-bulk-btns">
+        <button class="btn btn-sm btn-ok" id="bulk-start-all" type="button"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>全起動</span></button>
+        <button class="btn btn-sm" id="bulk-restart-all" type="button"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>稼働中を全再起動</span></button>
+        <button class="btn btn-sm" id="bulk-restart-pending" type="button"><svg class="i" aria-hidden="true"><use href="#i-package"/></svg><span>更新待ちのみ再起動</span></button>
+        <button class="btn btn-sm btn-warn" id="bulk-stop-all" type="button"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg><span>全停止</span></button>
+      </div>
+    </div>
+
+    <div class="sched-section-head">
+      <strong>登録済みスケジュール</strong>
+      <button class="btn btn-sm btn-primary" id="sched-new-btn" type="button"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>スケジュール追加</span></button>
+    </div>
+    <div class="sched-list" id="sched-list"></div>
+
+    <form class="sched-editor" id="sched-form" hidden autocomplete="off">
+      <div class="sched-editor-head">
+        <strong id="sched-form-title">新しいスケジュール</strong>
+        <button class="btn btn-sm" id="sched-form-cancel" type="button"><span>閉じる</span></button>
+      </div>
+      <div class="form-grid">
+        <label class="field"><span>スケジュール名</span>
+          <input class="input" id="sf-name" type="text" maxlength="60" placeholder="例: 深夜定期再起動" required>
+        </label>
+        <label class="field"><span>種別</span>
+          <select class="input" id="sf-kind">
+            <option value="daily">毎日定時 (HH:mm)</option>
+            <option value="interval">一定間隔 (分ごと)</option>
+          </select>
+        </label>
+        <label class="field" id="sf-time-wrap"><span>実行時刻 (毎日)</span>
+          <input class="input mono" id="sf-time" type="time" value="04:00">
+        </label>
+        <label class="field" id="sf-interval-wrap" hidden><span>間隔 (分・5〜10080)</span>
+          <input class="input mono" id="sf-interval" type="number" min="5" max="10080" value="360">
+        </label>
+        <label class="field"><span>対象サーバー</span>
+          <select class="input" id="sf-target-mode">
+            <option value="all-running">稼働中の全サーバー</option>
+            <option value="selected">指定サーバーを選択</option>
+          </select>
+        </label>
+        <div class="field span2" id="sf-servers-wrap" hidden>
+          <span>対象サーバーを選択</span>
+          <div class="sched-server-picks" id="sf-servers-list"></div>
+          <label class="check" style="margin-top:4px;">
+            <input id="sf-only-running" type="checkbox" checked>
+            <span>稼働中のサーバーのみ再起動する (OFF にすると停止中サーバーも起動)</span>
+          </label>
+        </div>
+        <label class="field"><span>事前通知 (何秒前から通知 / 0でなし)</span>
+          <input class="input mono" id="sf-warn-sec" type="number" min="0" max="600" value="60">
+        </label>
+        <label class="field"><span>順次再起動間隔 (秒 / 0で同時)</span>
+          <input class="input mono" id="sf-stagger" type="number" min="0" max="600" value="0">
+        </label>
+        <label class="field span2"><span>事前通知コマンド (<code class="mono">{sec}</code> = 残り秒数, <code class="mono">{name}</code> = スケジュール名)</span>
+          <input class="input mono" id="sf-warn-cmd" type="text" placeholder="/say サーバーは {sec} 秒後に定期再起動します">
+        </label>
+        <label class="check span2">
+          <input id="sf-enabled" type="checkbox" checked>
+          <span>このスケジュールを有効にする</span>
+        </label>
+      </div>
+      <div class="modal-error" id="sched-error" hidden></div>
+      <div class="modal-actions">
+        <div class="dock-spacer"></div>
+        <button class="btn btn-sm" id="sched-form-reset" type="button"><span>キャンセル</span></button>
+        <button class="btn btn-sm btn-primary" id="sched-form-save" type="submit"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <!-- ===== Manager settings modal ===== -->

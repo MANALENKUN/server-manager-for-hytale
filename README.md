@@ -16,6 +16,8 @@
 - **ライブテレメトリ**: 各サーバーの稼働状態、RAM 使用量、CPU 使用率（%）を継続的に監視。
 - **OAuth デバイス認証アシスタント**: Hytale サーバーのデバイス認証フローを UI からスムーズに補助。
 - **ワンクリック新規サーバー作成**: ハードリンクを活用した高速なプロビジョニングでディスク容量を節約しながらインスタンスを増設。
+- **サーバー設定・起動引数の UI 編集**: 「サーバー設定」タブおよび編集モーダルから、サーバーごとの Java 実行ファイルパス（インストール済み JDK の自動検出対応）・RAM・JVM 引数・サーバー追加引数・`--allow-op` トグル、および各サーバーフォルダ内の `config.json`（フォーム編集／JSON 直接編集）を編集可能。
+- **クラッシュ時自動再起動 ＆ 一括・スケジュール再起動**: 異常終了時の自動復旧（待機秒数・連続クラッシュ停止上限つき）、稼働中／更新待ちサーバーの一括再起動（同時または順次ディレイ）、毎日定時・一定間隔のスケジュール再起動（事前通知コマンド・カウントダウン中のスキップ対応）を搭載。
 - **カスタムウィンドウ / アプリタイトル**: サイドバー右上の歯車ボタン（管理ツール設定）からアプリ・ウィンドウタイトルを自由に変更でき、`manager_settings.json` へ永続化。ブラウザ／Edge タイトルバー・サイドバー上部・タスクトレイツールチップに即時反映。
 - **システムトレイ & シングルインスタンス制御**: 多重起動時は既存プロセスを検出して UI を再表示し、`127.0.0.1` にのみバインドしてローカル完結で動作。
 
@@ -101,10 +103,17 @@ javaw -jar ServerManager.jar
 | `maxRamMb` | number | `3072` | JVM 最大ヒープサイズ（MB） |
 | `profile` | string | `"custom"` | サーバープロファイル（`default` / `lobby` / `survival` / `arena` / `custom` など任意の英小文字スラッグ） |
 | `accent` | string | プロファイルに応じた色 | UI アクセントカラー（16 進カラーコード） |
+| `javaPath` | string | `""`（既定 JDK） | サーバー別に指定する `java.exe`（または JDK ホーム）パス |
+| `jvmArgs` | string | `""` | `-jar` より前に渡す追加 JVM 引数 |
+| `serverArgs` | string | `""` | `HytaleServer.jar` に渡す追加サーバー引数 |
+| `allowOp` | boolean | `true` | `--allow-op` フラグを自動付与するかどうか |
+| `autoRestart` | boolean | `false` | 異常終了（クラッシュ）時に自動再起動するかどうか |
+| `autoRestartDelaySec` | number | `5` | クラッシュ検出から自動再起動までの待機秒数（`1`〜`300`） |
+| `autoRestartMaxRetries` | number | `3` | 10 分以内の連続クラッシュ時に自動再起動を停止する上限回数（`0` で無制限） |
 
 ## 任意設定（`manager_settings.json` / `manager_config.json`）
 
-UI の「管理ツール設定」モーダル（`GET/POST /api/settings`）から変更したタイトルは `manager_settings.json` に自動保存されます（`appTitle` のみ保存、空欄時は `"Server Manager for Hytale"` に戻ります）。
+UI の「管理ツール設定」モーダル（`GET/POST /api/settings`）から変更したタイトル、および「一括・スケジュール再起動」モーダル（`/api/schedules`）で登録した定期再起動スケジュールは `manager_settings.json` に自動保存されます。
 
 カスタム Mod のビルドボタン連携、共有アセット JAR／パック配置、クイックコマンドのカスタマイズを行いたい場合は、`servers.json` と同じディレクトリに `manager_config.json` を配置できます（未配置でも標準の Hytale サーバー管理機能はすべて動作します）。
 

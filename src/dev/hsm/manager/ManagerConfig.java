@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Optional local mod/build configuration loaded from manager_config.json next to servers.json. */
+/** Optional local mod/build configuration loaded from manager_config.json and manager_settings.json. */
 public record ManagerConfig(
         String appTitle,
         String sourceFolder,
@@ -22,12 +22,33 @@ public record ManagerConfig(
         List<String> sharedPacks,
         Map<String, String> profileJars,
         List<String> legacyRemoveJars,
-        List<String> quickCommands) {
+        List<String> quickCommands,
+        List<RestartSchedule> schedules) {
 
     public static final String DEFAULT_APP_TITLE = "Server Manager for Hytale";
     public static final int MAX_APP_TITLE_LEN = 60;
     public static final List<String> DEFAULT_QUICK_COMMANDS = List.of(
             "/auth login device", "/auth status", "/help", "/stop");
+
+    public ManagerConfig(
+            String appTitle,
+            String sourceFolder,
+            String modDir,
+            String buildScript,
+            String buildLabel,
+            String serverNamePrefix,
+            String sharedAssetsJar,
+            List<String> sharedPacks,
+            Map<String, String> profileJars,
+            List<String> legacyRemoveJars,
+            List<String> quickCommands) {
+        this(appTitle, sourceFolder, modDir, buildScript, buildLabel, serverNamePrefix,
+                sharedAssetsJar, sharedPacks, profileJars, legacyRemoveJars, quickCommands, List.of());
+    }
+
+    public ManagerConfig {
+        schedules = schedules == null ? List.of() : List.copyOf(schedules);
+    }
 
     public static ManagerConfig defaults() {
         return new ManagerConfig(
@@ -41,7 +62,8 @@ public record ManagerConfig(
                 List.of(),
                 Map.of(),
                 List.of(),
-                DEFAULT_QUICK_COMMANDS);
+                DEFAULT_QUICK_COMMANDS,
+                List.of());
     }
 
     public static String normalizeAppTitle(String raw) {
@@ -70,7 +92,24 @@ public record ManagerConfig(
                 sharedPacks,
                 profileJars,
                 legacyRemoveJars,
-                quickCommands);
+                quickCommands,
+                schedules);
+    }
+
+    public ManagerConfig withSchedules(List<RestartSchedule> nextSchedules) {
+        return new ManagerConfig(
+                appTitle,
+                sourceFolder,
+                modDir,
+                buildScript,
+                buildLabel,
+                serverNamePrefix,
+                sharedAssetsJar,
+                sharedPacks,
+                profileJars,
+                legacyRemoveJars,
+                quickCommands,
+                nextSchedules == null ? List.of() : List.copyOf(nextSchedules));
     }
 
     public static ManagerConfig load(Path file) {
@@ -115,7 +154,8 @@ public record ManagerConfig(
                         sharedPacks,
                         profileJars,
                         legacyRemoveJars,
-                        quickCommands);
+                        quickCommands,
+                        List.of());
             } catch (IOException | RuntimeException ex) {
                 System.err.println("[Config] manager_config.json unreadable (" + ex.getMessage() + "); using defaults");
             }
@@ -127,17 +167,38 @@ public record ManagerConfig(
                 if (m.containsKey("appTitle")) {
                     cfg = cfg.withAppTitle(Json.str(m, "appTitle", cfg.appTitle()));
                 }
+                if (m.containsKey("schedules")) {
+                    List<RestartSchedule> list = new ArrayList<>();
+                    for (Object o : Json.list(m.get("schedules"))) {
+                        RestartSchedule s = RestartSchedule.fromMap(Json.obj(o));
+                        if (!s.id().isEmpty()) {
+                            list.add(s);
+                        }
+                    }
+                    cfg = cfg.withSchedules(list);
+                }
             } catch (IOException | RuntimeException ex) {
-                System.err.println("[Config] manager_settings.json unreadable (" + ex.getMessage() + "); keeping current title");
+                System.err.println("[Config] manager_settings.json unreadable (" + ex.getMessage() + "); keeping current settings");
             }
         }
         return cfg;
     }
 
     public static String saveSettings(Path settingsFile, String appTitle) {
+        return saveSettings(settingsFile, appTitle, null);
+    }
+
+    public static String saveSettings(Path settingsFile, String appTitle, List<RestartSchedule> schedules) {
         String clean = normalizeAppTitle(appTitle);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("appTitle", clean);
+        List<Object> schedList = new ArrayList<>();
+        if (schedules != null) {
+            for (RestartSchedule s : schedules) {
+                schedList.add(s.toMap());
+            }
+        }
+        m.put("schedules", schedList);
         try {
             Path parent = settingsFile.getParent();
             if (parent != null) {
