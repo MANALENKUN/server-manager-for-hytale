@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server Manager for Hytale</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' rx='5' fill='%23F4F4F5'/%3E%3Crect x='5' y='5.5' width='10' height='3.5' rx='1' fill='%2309090B'/%3E%3Crect x='5' y='11' width='10' height='3.5' rx='1' fill='%2309090B'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="compact" data-view="list" data-layout="tabs">
+<script>
+(() => {
+  const p = new URLSearchParams(location.search);
+  document.body.dataset.mode = p.get("mode") === "panel" ? "panel" : "compact";
+  const lay = p.get("layout") || localStorage.getItem("hsm.layout") || "tabs";
+  document.body.dataset.layout = lay === "multi" ? "multi" : "tabs";
+})();
+</script>
+
+<!-- ===== SVG sprite: flat mark + 14px stroke icons ===== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="hsm-emblem" viewBox="0 0 20 20">
+    <rect width="20" height="20" rx="5" fill="#F4F4F5" stroke="none"/>
+    <rect x="5" y="5.5" width="10" height="3.5" rx="1" fill="#09090B" stroke="none"/>
+    <rect x="5" y="11" width="10" height="3.5" rx="1" fill="#09090B" stroke="none"/>
+  </symbol>
+
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4a.6.6 0 0 0 .9.5l11.4-7.2a.6.6 0 0 0 0-1L7.9 4.3a.6.6 0 0 0-.9.5z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.7-6"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></symbol>
+  <symbol id="i-tabs" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2.2"/><path d="M3 11.5h18M7 7V4.5h5V7"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 16.5V22"/><path d="M8.5 3h7l-1 6 3.5 3.5V16H6v-3.5L9.5 9z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H16"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6 7l.9 12.2a1 1 0 0 0 1 .8h8.2a1 1 0 0 0 1-.8L18 7M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M11 12.5 20 3.5M16.5 7 19 9.5M14 9.5l2 2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.6-3.3 7.8-8 9.2C7.3 19.8 4 16.6 4 12V6z"/><path d="m8.8 12 2.3 2.3 4.2-4.6"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.6"/><path d="m7.5 9.5 3 2.5-3 2.5M13 15h3.5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2.2"/><rect x="3" y="13" width="18" height="7" rx="2.2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3 10.5 13.5"/><path d="M21 3l-6.8 18-3.7-7.5L3 9.8z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3"/></symbol>
+  <symbol id="i-ram" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="9.5" rx="2"/><path d="M6.5 16v3M10.5 16v3M13.5 16v3M17.5 16v3M7 10v2M12 10v2M17 10v2"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 4v4.5H8M12 8v4.2l2.8 1.8"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.3 2.4 2.4 4.6-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.2M12 16.8h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5M3 16.5l9 5 9-5"/></symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
+  <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M5 9h4V5M19 15h-4v4M9 9 4 4M15 15l5 5"/></symbol>
+</svg>
+
+<!-- ===== Compact mini dock ===== -->
+<section id="dock" aria-label="ミニドック">
+  <div class="dock-bar">
+    <div class="logo-mark" id="dock-logo" title="Server Manager for Hytale">
+      <svg class="emblem" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><use href="#hsm-emblem"/></svg>
+    </div>
+    <div class="summary" id="dock-summary" title="稼働中のサーバー数"><span class="beacon"></span>稼働 <b>0</b> / 0</div>
+    <div class="dock-telem">
+      <div class="ram-read" id="dock-ram" title="稼働中サーバーの合計RAM"><svg class="i" aria-hidden="true"><use href="#i-ram"/></svg><span>RAM <b>0.0</b> GB</span></div>
+      <div class="ram-read cpu-read" id="dock-cpu" title="稼働中サーバーの合計CPU使用率"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg><span>CPU <b>0.0</b>%</span></div>
+    </div>
+    <div class="dock-spacer"></div>
+    <button class="icon-btn" id="btn-pin" type="button" aria-pressed="false" aria-label="最前面" title="ウィンドウを最前面に固定"><svg class="i" aria-hidden="true"><use href="#i-pin"/></svg></button>
+    <button class="btn btn-sm btn-ok" id="btn-start-all" type="button"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>全起動</span></button>
+    <button class="btn btn-sm btn-warn" id="btn-stop-all" type="button"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg><span>全停止</span></button>
+    <button class="icon-btn" id="btn-expand-multi" type="button" aria-label="同時表示" title="複数サーバーを同時表示"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg></button>
+    <button class="btn btn-primary btn-sm btn-icon-primary" id="btn-expand" type="button" title="パネルを開く" aria-label="パネルを開く"><svg class="i" aria-hidden="true"><use href="#i-chev-down"/></svg></button>
+  </div>
+  <div class="pill-row" id="pill-row"></div>
+</section>
+
+<!-- ===== Expanded panel ===== -->
+<div id="panel">
+  <aside id="sidebar">
+    <div class="fleet-head">
+      <div class="fleet-top">
+        <div class="fleet-brand">
+          <div class="logo-mark">
+            <svg class="emblem" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><use href="#hsm-emblem"/></svg>
+          </div>
+          <div class="side-name" id="side-brand-title" title="Server Manager for Hytale">Server Manager for Hytale</div>
+        </div>
+        <div class="fleet-ctrl">
+          <div class="side-sub" id="panel-summary">稼働 0 / 0</div>
+          <div class="side-bulk">
+            <button class="icon-btn" id="btn-app-settings" type="button" aria-label="管理ツール設定" title="管理ツール設定"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></button>
+            <button class="icon-btn icon-ok" id="btn-start-all-2" type="button" aria-label="全起動" title="全起動"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+            <button class="icon-btn icon-warn" id="btn-stop-all-2" type="button" aria-label="全停止" title="全停止"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <div class="fleet-stats">
+        <div class="fleet-ring" id="fleet-ring" hidden></div>
+        <div class="fleet-ram">
+          <div class="fleet-ram-label"><span class="k"><svg class="i" aria-hidden="true"><use href="#i-ram"/></svg>フリート合計RAM</span><b id="fleet-ram-text">0.0 / 0.0 GB</b></div>
+          <div class="ram-bar ram-bar-lg"><i id="fleet-ram-bar"></i></div>
+        </div>
+        <div class="fleet-ram fleet-cpu" id="fleet-cpu">
+          <div class="fleet-ram-label"><span class="k"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg>フリート CPU</span><b id="fleet-cpu-text">0.0%<em>全体 0.0%</em></b></div>
+          <div class="ram-bar ram-bar-lg cpu-bar"><i id="fleet-cpu-bar"></i></div>
+        </div>
+      </div>
+    </div>
+    <div class="cat-pills" id="cat-pills"></div>
+    <div class="server-list" id="server-list"></div>
+    <div class="side-foot">
+      <button class="btn btn-block" id="btn-add" type="button"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>サーバー追加</span></button>
+      <button class="btn btn-block" id="btn-build" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-package"/></svg><span>Mod ビルド</span></button>
+    </div>
+  </aside>
+
+  <main id="main">
+    <div class="server-tabbar" id="server-tabbar">
+      <button class="btn btn-sm back-btn back-btn-multi" id="btn-back-multi" type="button"><svg class="i" aria-hidden="true"><use href="#i-chev-left"/></svg><span>一覧</span></button>
+      <div class="server-tabs" id="server-tabs" role="tablist" aria-label="開いているサーバータブ"></div>
+      <div class="view-controls">
+        <div class="seg seg-layout" id="layout-seg" role="group" aria-label="表示切替">
+          <button class="seg-btn is-active" data-layout="tabs" type="button"><svg class="i" aria-hidden="true"><use href="#i-tabs"/></svg><span>タブ</span></button>
+          <button class="seg-btn" data-layout="multi" type="button"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg><span>同時</span></button>
+        </div>
+        <div class="multi-cols-wrap" id="multi-cols-wrap" hidden>
+          <button class="chip-btn" id="btn-multi-running" type="button" title="稼働中のサーバーをすべて同時表示"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg><span>稼働中を全表示</span></button>
+          <select class="input multi-cols" id="multi-cols" aria-label="同時表示の列数">
+            <option value="auto">自動</option>
+            <option value="2">2列</option>
+            <option value="3">3列</option>
+          </select>
+        </div>
+        <button class="btn btn-primary btn-sm mini-btn-top" id="act-mini-multi" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-chev-up"/></svg><span>ミニ表示</span></button>
+      </div>
+    </div>
+
+    <header class="main-head">
+      <button class="btn btn-sm back-btn" id="btn-back" type="button"><svg class="i" aria-hidden="true"><use href="#i-chev-left"/></svg><span>一覧</span></button>
+      <div class="title-block">
+        <span class="dot" id="mh-dot"></span>
+        <h1 id="mh-title">サーバー未選択</h1>
+        <span class="cat-badge" id="mh-cat"></span>
+      </div>
+      <div class="actions" id="mh-actions">
+        <button class="btn btn-ok" id="act-start" type="button"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>起動</span></button>
+        <button class="btn btn-warn" id="act-stop" type="button"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg><span>停止</span></button>
+        <button class="btn" id="act-restart" type="button"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>再起動</span></button>
+        <button class="btn" id="act-folder" type="button"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><span>フォルダ</span></button>
+        <button class="btn" id="act-edit" type="button"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg><span>編集</span></button>
+        <button class="btn btn-primary mini-btn" id="act-mini" type="button"><svg class="i" aria-hidden="true"><use href="#i-chev-up"/></svg><span>ミニ表示</span></button>
+      </div>
+      <div class="meta" id="mh-meta"></div>
+    </header>
+
+    <div class="auth-banner" id="auth-banner" hidden>
+      <span class="auth-ic"><svg class="i" aria-hidden="true"><use href="#i-key"/></svg></span>
+      <div class="auth-text">
+        <strong>OAuth認証が必要です</strong>
+        <span id="auth-url-text">認証URLの取得待ちです。下のボタンで認証を開始してください。</span>
+      </div>
+      <div class="auth-actions">
+        <button class="btn btn-primary" id="auth-open" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-external"/></svg><span>認証ページを開く</span></button>
+        <button class="btn" id="auth-login" type="button"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span>/auth login device</span></button>
+        <button class="btn" id="auth-dismiss" type="button"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg><span>閉じる</span></button>
+      </div>
+    </div>
+
+    <nav class="tabs" id="tabs">
+      <button class="tab is-active" data-tab="live" type="button"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg><span>リアルタイムログ</span></button>
+      <button class="tab" data-tab="history" type="button"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg><span>過去ログ</span></button>
+      <button class="tab" data-tab="build" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-package"/></svg><span>ビルドログ</span></button>
+    </nav>
+
+    <div class="toolbar" id="toolbar">
+      <div class="seg" id="lv-seg">
+        <button class="seg-btn is-active" data-lv="ALL" type="button">ALL</button>
+        <button class="seg-btn" data-lv="INFO" type="button">INFO</button>
+        <button class="seg-btn" data-lv="WARN" type="button">WARN</button>
+        <button class="seg-btn" data-lv="ERROR" type="button">ERROR</button>
+        <button class="seg-btn" data-lv="AUTH" type="button">AUTH</button>
+      </div>
+      <label class="search-wrap"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input class="input search" id="log-search" type="search" placeholder="ログを検索" autocomplete="off"></label>
+      <div class="tool-right">
+        <button class="chip-btn is-on" id="btn-autoscroll" type="button" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-chev-down"/></svg><span>自動スクロール</span></button>
+        <button class="chip-btn" id="btn-copy" type="button"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg><span>コピー</span></button>
+        <button class="chip-btn" id="btn-clear" type="button"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span>クリア</span></button>
+      </div>
+    </div>
+
+    <div class="file-bar" id="file-bar" hidden>
+      <select class="input" id="file-select" aria-label="ログファイル"></select>
+      <button class="chip-btn" id="btn-files-refresh" type="button"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>更新</span></button>
+      <span class="file-note" id="file-note"></span>
+    </div>
+
+    <div class="console" id="console" tabindex="0" aria-live="off"></div>
+    <div class="multi-grid" id="multi-grid" data-cols="auto" hidden></div>
+
+    <footer class="cmdbar" id="cmdbar">
+      <div class="chips" id="cmd-chips">
+        <button class="chip-btn" data-cmd="/auth login device" type="button">/auth login device</button>
+        <button class="chip-btn" data-cmd="/auth status" type="button">/auth status</button>
+        <button class="chip-btn" data-cmd="/help" type="button">/help</button>
+        <button class="chip-btn chip-danger" data-cmd="/stop" type="button">/stop</button>
+      </div>
+      <div class="cmd-row">
+        <span class="prompt"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg></span>
+        <input class="input cmd-input" id="cmd-input" type="text" placeholder="コマンドを入力 (Enterで送信 / ↑↓で履歴)" autocomplete="off" spellcheck="false">
+        <button class="btn btn-primary" id="cmd-send" type="button"><svg class="i" aria-hidden="true"><use href="#i-send"/></svg><span>送信</span></button>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<!-- ===== Add / Edit modal ===== -->
+<div class="modal-back" id="modal" hidden>
+  <form class="modal" id="modal-form" autocomplete="off">
+    <h2><span class="modal-ic"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg></span><span id="modal-title">サーバー追加</span></h2>
+    <div class="form-grid">
+      <label class="field span2"><span>表示名</span>
+        <input class="input" id="f-name" type="text" required placeholder="例: サーバー 2">
+      </label>
+      <label class="field"><span>カテゴリ</span>
+        <select class="input" id="f-cat"></select>
+      </label>
+      <label class="field" id="f-cat-custom-wrap" hidden><span>新しいカテゴリ名</span>
+        <input class="input" id="f-cat-custom" type="text" placeholder="例: イベント">
+      </label>
+      <label class="field"><span>プロファイル</span>
+        <select class="input" id="f-profile">
+          <option value="custom">custom</option>
+          <option value="default">default</option>
+          <option value="lobby">lobby</option>
+          <option value="survival">survival</option>
+          <option value="arena">arena</option>
+        </select>
+      </label>
+      <label class="field"><span>フォルダ名</span>
+        <input class="input" id="f-folder" type="text" placeholder="空欄で自動">
+      </label>
+      <label class="field"><span>UDPポート</span>
+        <input class="input" id="f-port" type="number" min="1024" max="65535" required>
+      </label>
+      <label class="field"><span>RAM 最小 (MB)</span>
+        <input class="input" id="f-min" type="number" min="512" step="256" required>
+      </label>
+      <label class="field"><span>RAM 最大 (MB)</span>
+        <input class="input" id="f-max" type="number" min="512" step="256" required>
+      </label>
+      <label class="check span2" id="f-prov-wrap">
+        <input id="f-prov" type="checkbox" checked>
+        <span>作成と同時にセットアップ (JARのハードリンクとMod配置)</span>
+      </label>
+    </div>
+    <div class="modal-error" id="modal-error" hidden></div>
+    <div class="modal-actions">
+      <button class="btn btn-danger" id="f-delete" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg><span>削除</span></button>
+      <div class="dock-spacer"></div>
+      <button class="btn" id="f-cancel" type="button"><span>キャンセル</span></button>
+      <button class="btn btn-primary" id="f-save" type="submit"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
+    </div>
+  </form>
+</div>
+
+<!-- ===== Manager settings modal ===== -->
+<div class="modal-back" id="app-settings-modal" hidden>
+  <form class="modal modal-sm" id="app-settings-form" autocomplete="off">
+    <h2><span class="modal-ic"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></span><span>管理ツール設定</span></h2>
+    <div class="form-grid">
+      <label class="field span2"><span>ウィンドウ / ツールタイトル</span>
+        <input class="input" id="f-app-title" type="text" maxlength="60" placeholder="例: My Hytale Servers">
+        <span class="field-hint">ブラウザ・Edgeのタイトルバー、サイドバー上部、タスクトレイ表示に反映されます (空欄でデフォルト)。</span>
+      </label>
+    </div>
+    <div class="modal-error" id="app-settings-error" hidden></div>
+    <div class="modal-actions">
+      <button class="btn" id="f-app-title-reset" type="button"><span>デフォルトに戻す</span></button>
+      <div class="dock-spacer"></div>
+      <button class="btn" id="f-app-settings-cancel" type="button"><span>キャンセル</span></button>
+      <button class="btn btn-primary" id="f-app-settings-save" type="submit"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
+    </div>
+  </form>
+</div>
+
+<div class="tab-picker" id="tab-picker" hidden></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "servers": [
+    {
+      "id": "default-world",
+      "name": "DefaultWorld",
+      "category": "Default",
+      "groupKey": "default",
+      "folder": "DefaultWorld",
+      "port": 5520,
+      "minRamMb": 4096,
+      "maxRamMb": 4096,
+      "profile": "default",
+      "accent": "#38BDF8"
+    },
+    {
+      "id": "sub-world",
+      "name": "SubWorld",
+      "category": "SubWorld",
+      "groupKey": "sub",
+      "folder": "SubWorld",
+      "port": 5521,
+      "minRamMb": 3072,
+      "maxRamMb": 3072,
+      "profile": "custom",
+      "accent": "#22C55E"
+    }
+  ]
+}
