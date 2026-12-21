@@ -42,6 +42,10 @@
   let lastSig = '';
   let modalEditId = null;
   let deleteArmTimer = null;
+  let isRemoteMode = false;
+  let remoteDevice = null;
+  let remoteAdmin = null;
+  let lastRemotePollAt = 0;
 
   const cfgState = {
     loadedForId: null,
@@ -101,6 +105,10 @@
     const res = await fetch(path, o);
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 401 && data && data.authRequired) {
+      location.replace('/auth');
+      throw new Error(data.error || '認証が必要です');
+    }
     if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
     return data;
   }
@@ -334,6 +342,9 @@
       return;
     }
     servers = data.servers || [];
+    isRemoteMode = !!data.remote;
+    remoteDevice = data.remoteDevice || null;
+    document.body.dataset.remote = isRemoteMode ? '1' : '0';
     schedules = Array.isArray(data.schedules) ? data.schedules : [];
     if (data.defaultJavaPath) defaultJavaPath = data.defaultJavaPath;
     applyAppTitle(data.appTitle);
@@ -356,11 +367,15 @@
         s.autoRestartPending, s.autoRestartAtMs, s.crashStreak, s.hasConfig]),
       schedules.map((sc) => [sc.id, sc.name, sc.enabled, sc.kind, sc.time, sc.intervalMinutes, sc.targetMode,
         (sc.serverIds || []).join(), sc.onlyIfRunning, sc.staggerSeconds, sc.warnSeconds, sc.nextRunAtMs, sc.warningActive, sc.lastStatus]),
-      appTitle, selectedId, openTabs, layoutMode, multiCols, filterCat, tab, mode, build.running, buildAvailable, buildLabel, quickCommands
+      appTitle, selectedId, openTabs, layoutMode, multiCols, filterCat, tab, mode, build.running, buildAvailable, buildLabel, quickCommands, isRemoteMode, remoteDevice ? remoteDevice.id : ''
     ]);
     if (force || sig !== lastSig) {
       lastSig = sig;
       render();
+    }
+    renderRemoteNav();
+    if (!isRemoteMode && (force || Date.now() - lastRemotePollAt > 5000 || !$('remote-modal').hidden)) {
+      loadRemoteAdminStatus(false);
     }
     updateLive();
     tickUptime();
@@ -648,6 +663,13 @@
           const diff = Math.max(0, Math.floor((sc.nextRunAtMs - now) / 1000));
           el.textContent = fmtClock(sc.nextRunAtMs) + ' (あと ' + fmtUptime(diff) + ')';
         }
+      }
+    }
+    if (!$('remote-modal').hidden && remoteAdmin && remoteAdmin.pairing && remoteAdmin.pairing.active) {
+      const rem = Math.max(0, Math.ceil((remoteAdmin.pairing.expiresAtMs - now) / 1000));
+      $('rem-pair-rem').textContent = rem > 0 ? ('残り ' + rem + ' 秒') : '期限切れ';
+      if (rem === 0) {
+        loadRemoteAdminStatus(false);
       }
     }
   }
@@ -2392,6 +2414,260 @@
     }
   });
 
+  // ------------------------------------------------------------------ remote access & device pairing
+  function copyText(text, okMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast(okMsg || 'コピーしました', 'ok')).catch(() => fallbackCopy(text, okMsg));
+    } else {
+      fallbackCopy(text, okMsg);
+    }
+  }
+
+  function fallbackCopy(text, okMsg) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast(okMsg || 'コピーしました', 'ok');
+  }
+
+  function renderRemoteNav() {
+    const btnRem = $('btn-remote');
+    const btnLogout = $('btn-remote-logout');
+    if (isRemoteMode) {
+      btnRem.hidden = true;
+      btnLogout.hidden = false;
+      btnLogout.title = (remoteDevice && remoteDevice.name ? ('接続中: ' + remoteDevice.name + ' — ') : '') + 'ログアウト';
+      return;
+    }
+    btnRem.hidden = false;
+    btnLogout.hidden = true;
+    const on = !!(remoteAdmin && remoteAdmin.enabled && remoteAdmin.running);
+    const pairing = !!(remoteAdmin && remoteAdmin.pairing && remoteAdmin.pairing.active);
+    btnRem.classList.toggle('is-on', on && !pairing);
+    btnRem.classList.toggle('is-pairing', pairing);
+    $('btn-remote-label').textContent = pairing ? '登録待機' : (on ? 'リモート ON' : 'リモート');
+  }
+
+  async function loadRemoteAdminStatus(populateForm) {
+    if (isRemoteMode) return;
+    lastRemotePollAt = Date.now();
+    try {
+      const st = await api('/api/local/remote/status');
+      remoteAdmin = st;
+      renderRemoteNav();
+      if (!$('remote-modal').hidden) {
+        if (populateForm) populateRemoteConfigForm(st);
+        renderRemoteModalDynamic(st);
+      }
+    } catch (e) { /* ignore background poll failure */ }
+  }
+
+  function populateRemoteConfigForm(st) {
+    $('rem-enabled').checked = !!st.enabled;
+    $('rem-port').value = st.port || 18761;
+    $('rem-bind').value = st.bindAddress || '0.0.0.0';
+    $('rem-tls').value = st.tlsMode || 'self-signed';
+    $('rem-rpid').value = st.rpIdOverride || '';
+  }
+
+  function renderRemoteModalDynamic(st) {
+    const badge = $('rem-status-badge');
+    if (st.lastError) {
+      badge.textContent = 'エラー';
+      badge.className = 'badge b-ERROR';
+      $('rem-error').textContent = st.lastError;
+      $('rem-error').hidden = false;
+    } else if (st.enabled && st.running) {
+      badge.textContent = '稼働中 :' + st.port;
+      badge.className = 'badge b-ONLINE';
+      $('rem-error').hidden = true;
+    } else {
+      badge.textContent = '停止中';
+      badge.className = 'badge';
+      $('rem-error').hidden = true;
+    }
+
+    const scheme = st.tlsMode === 'http' ? 'http' : 'https';
+    const urls = [];
+    for (const d of (st.dnsNames || [])) {
+      if (d !== 'localhost' || st.bindAddress === '127.0.0.1') {
+        const tag = d.endsWith('.local') ? 'mDNS (パスキー推奨)' : 'ホスト名';
+        urls.push({ url: scheme + '://' + d + ':' + st.port, tag });
+      }
+    }
+    if (st.bindAddress !== '127.0.0.1') {
+      for (const ip of (st.lanIps || [])) {
+        urls.push({ url: scheme + '://' + ip + ':' + st.port, tag: 'LAN IP (代替パスコード可)' });
+      }
+    }
+    if (!urls.length) {
+      urls.push({ url: scheme + '://127.0.0.1:' + st.port, tag: 'ローカル / トンネル転送先' });
+    }
+    $('rem-url-list').innerHTML = urls.map((u) =>
+      '<div class="rem-url-row">' +
+        '<span class="rem-url-val">' + esc(u.url) + '</span>' +
+        '<span class="badge">' + esc(u.tag) + '</span>' +
+        '<button class="btn btn-sm" type="button" data-copy-url="' + esc(u.url) + '">' + ic('copy') + '<span>コピー</span></button>' +
+      '</div>'
+    ).join('');
+    $('rem-fw-cmd').value = 'netsh advfirewall firewall add rule name="Server Manager for Hytale Remote" dir=in action=allow protocol=TCP localport=' + (st.port || 18761);
+
+    const p = st.pairing || { active: false };
+    $('rem-pair-active').hidden = !p.active;
+    $('rem-pair-controls').hidden = !!p.active;
+    if (p.active) {
+      $('rem-pair-code').textContent = p.code || '';
+      const rem = Math.max(0, Math.ceil((p.expiresAtMs - Date.now()) / 1000));
+      $('rem-pair-rem').textContent = '残り ' + rem + ' 秒' + (p.hint ? (' · ' + p.hint) : '');
+    }
+
+    const devs = Array.isArray(st.devices) ? st.devices : [];
+    $('rem-dev-count').textContent = String(devs.length);
+    $('rem-revoke-all').disabled = !(st.activeSessions > 0);
+    if (!devs.length) {
+      $('rem-dev-list').innerHTML = '<div class="empty-note" style="padding:10px;">登録済みの端末はまだありません。上の「登録コードを発行」から別パソコンを追加できます。</div>';
+    } else {
+      $('rem-dev-list').innerHTML = devs.map((d) => {
+        const kindLabel = d.kind === 'passkey' ? 'パスキー' : '代替パスコード';
+        const usedStr = d.lastUsedAtMs ? fmtClock(d.lastUsedAtMs) : '未使用';
+        return '<div class="rem-dev-item">' +
+          '<div class="rem-dev-info">' +
+            '<div class="rem-dev-title">' +
+              '<span>' + esc(d.name) + '</span>' +
+              '<span class="badge">' + kindLabel + '</span>' +
+              (d.activeSession ? '<span class="badge b-ONLINE">接続中</span>' : '') +
+            '</div>' +
+            '<div class="rem-dev-meta">最終アクセス: ' + esc(usedStr) + (d.lastIp ? (' (' + esc(d.lastIp) + ')') : '') + (d.rpId ? (' · RP: ' + esc(d.rpId)) : '') + '</div>' +
+          '</div>' +
+          '<button class="btn btn-sm btn-danger" type="button" data-rem-del="' + esc(d.id) + '">' + ic('trash') + '<span>削除</span></button>' +
+        '</div>';
+      }).join('');
+    }
+  }
+
+  async function openRemoteModal() {
+    if (isRemoteMode) return;
+    $('rem-error').hidden = true;
+    $('remote-modal').hidden = false;
+    await loadRemoteAdminStatus(true);
+  }
+
+  function closeRemoteModal() {
+    $('remote-modal').hidden = true;
+  }
+
+  $('btn-remote').addEventListener('click', openRemoteModal);
+  $('rem-close').addEventListener('click', closeRemoteModal);
+  $('remote-modal').addEventListener('mousedown', (ev) => {
+    if (ev.target === $('remote-modal')) closeRemoteModal();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('remote-modal').hidden) closeRemoteModal();
+  });
+
+  $('btn-remote-logout').addEventListener('click', async () => {
+    if (!confirm('リモートセッションからログアウトしますか？')) return;
+    try {
+      await api('/api/remote/logout', { method: 'POST', body: {} });
+    } catch (e) { /* ignore */ }
+    location.replace('/auth');
+  });
+
+  $('rem-save-cfg').addEventListener('click', async () => {
+    $('rem-error').hidden = true;
+    try {
+      const body = {
+        enabled: $('rem-enabled').checked,
+        port: parseInt($('rem-port').value, 10) || 18761,
+        bindAddress: $('rem-bind').value,
+        tlsMode: $('rem-tls').value,
+        rpIdOverride: $('rem-rpid').value.trim()
+      };
+      const st = await api('/api/local/remote/config', { method: 'POST', body });
+      remoteAdmin = st;
+      populateRemoteConfigForm(st);
+      renderRemoteModalDynamic(st);
+      renderRemoteNav();
+      toast(st.enabled ? 'リモートアクセスを有効化しました' : 'リモートアクセスを停止しました', 'ok');
+    } catch (e) {
+      $('rem-error').textContent = e.message;
+      $('rem-error').hidden = false;
+    }
+  });
+
+  $('rem-regen-cert').addEventListener('click', async () => {
+    if (!confirm('自己署名証明書を再生成します。既に別PCにインストール済みの証明書は再登録が必要になります。よろしいですか？')) return;
+    try {
+      const st = await api('/api/local/remote/regen-cert', { method: 'POST', body: {} });
+      remoteAdmin = st;
+      renderRemoteModalDynamic(st);
+      toast('証明書を再生成しました', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('rem-url-list').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-copy-url]');
+    if (b) copyText(b.dataset.copyUrl, '接続 URL をコピーしました');
+  });
+  $('rem-fw-copy').addEventListener('click', () => copyText($('rem-fw-cmd').value, 'ファイアウォール設定コマンドをコピーしました'));
+
+  $('rem-pair-issue').addEventListener('click', async () => {
+    try {
+      await api('/api/local/remote/pairing', {
+        method: 'POST',
+        body: { hint: $('rem-pair-hint').value.trim(), ttlSec: parseInt($('rem-pair-ttl').value, 10) || 180 }
+      });
+      await loadRemoteAdminStatus(false);
+      toast('登録コードを発行しました', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+  $('rem-pair-copy').addEventListener('click', () => {
+    const code = $('rem-pair-code').textContent.trim();
+    if (code) copyText(code, '登録コードをコピーしました');
+  });
+  $('rem-pair-cancel').addEventListener('click', async () => {
+    try {
+      await api('/api/local/remote/pairing', { method: 'DELETE' });
+      await loadRemoteAdminStatus(false);
+      toast('登録コードを無効化しました');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('rem-dev-list').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-rem-del]');
+    if (!b) return;
+    const devId = b.dataset.remDel;
+    if (!confirm('この端末の登録を削除し、接続中のセッションを切断しますか？')) return;
+    try {
+      const st = await api('/api/local/remote/devices/' + enc(devId), { method: 'DELETE' });
+      remoteAdmin = st;
+      renderRemoteModalDynamic(st);
+      toast('端末を削除しました', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+  $('rem-revoke-all').addEventListener('click', async () => {
+    if (!confirm('現在接続中のすべてのリモート端末を強制ログアウトしますか？')) return;
+    try {
+      const st = await api('/api/local/remote/revoke-all', { method: 'POST', body: {} });
+      remoteAdmin = st;
+      renderRemoteModalDynamic(st);
+      toast('全リモートセッションを切断しました', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
   // ------------------------------------------------------------------ manager settings modal
   function openAppSettings() {
     $('f-app-title').value = appTitle;
@@ -2464,7 +2740,10 @@
 
   async function boot() {
     applyPinUi();
-    const wanted = params.get('mode') === 'panel' ? 'panel' : 'compact';
+    const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+    const wanted = params.get('mode')
+      ? (params.get('mode') === 'panel' ? 'panel' : 'compact')
+      : ((!IS_APP && !isLocalHost) ? 'panel' : 'compact');
     if (params.get('server')) {
       selectedId = params.get('server');
       openServerTab(selectedId, true);
@@ -2473,12 +2752,13 @@
     document.body.dataset.view = qView === 'list' ? 'list' : ((qView === 'detail' || params.get('server') || layoutMode === 'multi') ? 'detail' : 'list');
     if (params.get('tab') === 'history' || params.get('tab') === 'build' || params.get('tab') === 'config') tab = params.get('tab');
     await refresh(true);
+    const effectiveMode = isRemoteMode && !params.get('mode') ? 'panel' : wanted;
     if (params.get('server') && servers.some((s) => s.id === params.get('server'))) {
       selectedId = params.get('server');
       openServerTab(selectedId, true);
     }
     for (const b of $('tabs').querySelectorAll('.tab')) b.classList.toggle('is-active', b.dataset.tab === tab);
-    setMode(wanted, true);
+    setMode(effectiveMode, true);
     loadJavaRuntimes();
     if (IS_APP && pinned) api('/api/window/topmost', { method: 'POST', body: { on: true } }).catch(() => {});
     connectEvents();

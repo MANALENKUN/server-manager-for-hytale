@@ -5,6 +5,9 @@ edge_profile/
 servers.json
 manager_config.json
 manager_settings.json
+remote_auth.json
+remote_tls.p12
+remote_tls.cer
 
 # Build outputs & compiled binaries
 build_tmp/

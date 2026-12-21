@@ -11,7 +11,9 @@
 <script>
 (() => {
   const p = new URLSearchParams(location.search);
-  document.body.dataset.mode = p.get("mode") === "panel" ? "panel" : "compact";
+  const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  const defMode = (p.get("app") !== "1" && !isLocalHost) ? "panel" : "compact";
+  document.body.dataset.mode = (p.get("mode") || defMode) === "panel" ? "panel" : "compact";
   const lay = p.get("layout") || localStorage.getItem("hsm.layout") || "tabs";
   document.body.dataset.layout = lay === "multi" ? "multi" : "tabs";
 })();
@@ -60,6 +62,8 @@
   <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M5 9h4V5M19 15h-4v4M9 9 4 4M15 15l5 5"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="var(--bg)"/><circle cx="16" cy="12" r="2" fill="var(--bg)"/><circle cx="10" cy="18" r="2" fill="var(--bg)"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
 </svg>
 
 <!-- ===== Compact mini dock ===== -->
@@ -93,6 +97,8 @@
             <svg class="emblem" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><use href="#hsm-emblem"/></svg>
           </div>
           <div class="side-name" id="side-brand-title" title="Server Manager for Hytale">Server Manager for Hytale</div>
+          <button class="chip-btn remote-pill" id="btn-remote" type="button" title="別PCからのリモート接続・端末登録設定"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span id="btn-remote-label">リモート</span></button>
+          <button class="chip-btn remote-pill" id="btn-remote-logout" type="button" hidden title="このリモート端末からログアウト"><svg class="i" aria-hidden="true"><use href="#i-logout"/></svg><span>ログアウト</span></button>
         </div>
         <div class="fleet-ctrl">
           <div class="side-sub" id="panel-summary">稼働 0 / 0</div>
@@ -611,6 +617,106 @@
         <button class="btn btn-sm btn-primary" id="sched-form-save" type="submit"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ===== Remote access & device pairing modal (Local PC only) ===== -->
+<div class="modal-back" id="remote-modal" hidden>
+  <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="remote-modal-title">
+    <div class="modal-head-row">
+      <h2 id="remote-modal-title"><span class="modal-ic"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></span><span>リモートアクセス・端末登録</span><span class="badge" id="rem-status-badge">停止中</span></h2>
+      <button class="icon-btn" id="rem-close" type="button" aria-label="閉じる"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+
+    <div class="modal-error" id="rem-error" hidden></div>
+
+    <div class="rem-sections">
+      <section class="rem-box">
+        <div class="rem-box-head">
+          <strong>接続待受設定</strong>
+          <button class="btn btn-sm btn-primary" id="rem-save-cfg" type="button"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>設定を適用</span></button>
+        </div>
+        <div class="form-grid">
+          <label class="check span2">
+            <input id="rem-enabled" type="checkbox">
+            <span><strong>別パソコンからのリモートアクセスを有効にする</strong> (未認証のアクセスは認証ゲートで完全に遮断されます)</span>
+          </label>
+          <label class="field"><span>リモート待受ポート</span>
+            <input class="input mono" id="rem-port" type="number" min="1024" max="65535" value="18761">
+          </label>
+          <label class="field"><span>公開範囲 (バインド先)</span>
+            <select class="input" id="rem-bind">
+              <option value="0.0.0.0">LAN 内からの直接接続を許可 (0.0.0.0)</option>
+              <option value="127.0.0.1">ローカルのみ / トンネル背後専用 (127.0.0.1)</option>
+            </select>
+          </label>
+          <label class="field"><span>暗号化 / TLS モード</span>
+            <select class="input" id="rem-tls">
+              <option value="self-signed">内蔵 HTTPS (自己署名証明書・LAN 推奨)</option>
+              <option value="http">HTTP (トンネル・リバースプロキシ背後用)</option>
+            </select>
+          </label>
+          <label class="field"><span>カスタム RP ID (ドメイン名・通常は空欄)</span>
+            <input class="input mono" id="rem-rpid" type="text" placeholder="空欄でアクセス先ホスト名を自動使用">
+          </label>
+        </div>
+      </section>
+
+      <section class="rem-box" id="rem-urls-box">
+        <div class="rem-box-head">
+          <strong>接続用 URL とパスキー用証明書</strong>
+          <div class="rem-head-btns">
+            <button class="btn btn-sm" id="rem-regen-cert" type="button"><svg class="i" aria-hidden="true"><use href="#i-restart"/></svg><span>証明書再生成</span></button>
+            <a class="btn btn-sm" id="rem-dl-cert" href="/api/local/remote/cert"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span>証明書 (.cer) ダウンロード</span></a>
+          </div>
+        </div>
+        <div class="rem-url-list" id="rem-url-list"></div>
+        <p class="field-hint">
+          Windows Hello / 生体認証などの<strong>パスキー</strong>を使う場合は、接続先のパソコンへ証明書 (<code class="mono">.cer</code>) をダウンロードし「信頼されたルート証明機関」へインストールした上で <code class="mono">.local</code> URL から開いてください。IP アドレス直繋ぎや証明書未登録の環境では、同じ登録コードで「代替パスコード」登録が利用できます。
+        </p>
+        <div class="rem-fw-row">
+          <span class="field-hint">接続できない場合はホストPCの Windows ファイアウォールでポートを許可してください:</span>
+          <div class="input-combo">
+            <input class="input mono" id="rem-fw-cmd" type="text" readonly>
+            <button class="btn btn-sm" id="rem-fw-copy" type="button"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg><span>コピー</span></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="rem-box">
+        <div class="rem-box-head">
+          <strong>新規端末の登録コード発行 (現地操作限定)</strong>
+        </div>
+        <div class="rem-pair-bar" id="rem-pair-controls">
+          <input class="input" id="rem-pair-hint" type="text" maxlength="40" placeholder="端末メモ (任意: 例 ノートPC)">
+          <select class="input rem-ttl-sel" id="rem-pair-ttl" aria-label="有効期限">
+            <option value="180">3分間有効</option>
+            <option value="300">5分間有効</option>
+            <option value="600">10分間有効</option>
+          </select>
+          <button class="btn btn-sm btn-primary" id="rem-pair-issue" type="button"><svg class="i" aria-hidden="true"><use href="#i-key"/></svg><span>登録コードを発行</span></button>
+        </div>
+        <div class="rem-pair-active" id="rem-pair-active" hidden>
+          <div class="rem-pair-code-wrap">
+            <span class="rem-pair-code mono" id="rem-pair-code">----</span>
+            <span class="badge b-PENDING" id="rem-pair-rem">残り 180 秒</span>
+          </div>
+          <div class="rem-pair-actions">
+            <button class="btn btn-sm" id="rem-pair-copy" type="button"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg><span>コピー</span></button>
+            <button class="btn btn-sm btn-warn" id="rem-pair-cancel" type="button"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg><span>無効化</span></button>
+          </div>
+        </div>
+        <p class="field-hint">別パソコンの認証画面でこのワンタイムコードを入力しない限り、パスキーや端末の新規登録は一切できません (1回使用または5回誤入力で自動失効)。</p>
+      </section>
+
+      <section class="rem-box">
+        <div class="rem-box-head">
+          <strong>登録済み端末 (<span id="rem-dev-count">0</span>)</strong>
+          <button class="btn btn-sm btn-warn" id="rem-revoke-all" type="button"><svg class="i" aria-hidden="true"><use href="#i-logout"/></svg><span>全セッション切断</span></button>
+        </div>
+        <div class="rem-dev-list" id="rem-dev-list"></div>
+      </section>
+    </div>
   </div>
 </div>
 

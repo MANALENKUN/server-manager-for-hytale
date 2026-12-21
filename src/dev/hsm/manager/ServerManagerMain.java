@@ -1,7 +1,10 @@
 package dev.hsm.manager;
 
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.BindException;
@@ -21,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -29,13 +33,17 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import javax.net.ssl.SSLContext;
 
-/** Entry point: REST + SSE API, static web UI, Edge app window and tray icon. */
+/** Entry point: local HTTP + optional TLS/auth-gated remote HTTP(S) REST + SSE API, static web UI, Edge app window and tray icon. */
 public final class ServerManagerMain implements TrayController.Actions {
     private static final String[] EDGE_PATHS = {
         "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
         "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
     };
+    private static final List<String> PROXY_HEADERS = List.of(
+            "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+            "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", "Forwarded", "Via");
 
     private final Path home;
     private final Path webDir;
@@ -44,14 +52,20 @@ public final class ServerManagerMain implements TrayController.Actions {
     private final int port;
     private final boolean noBrowser;
     private final Object settingsLock = new Object();
+    private final Object remoteLock = new Object();
     private volatile ManagerConfig config;
     private final ServerRegistry registry;
     private final ServerProvisioner provisioner;
     private final ServerProcessManager manager;
+    private final RemoteAuthService remoteAuth;
+    private final TlsCertManager tlsCert;
     private final TrayController tray = new TrayController();
     private final CopyOnWriteArrayList<BlockingQueue<String>> eventClients = new CopyOnWriteArrayList<>();
     private final AtomicInteger appClients = new AtomicInteger();
     private HttpServer http;
+    private HttpServer remoteHttp;
+    private volatile boolean remoteHttps;
+    private volatile String remoteLastError = "";
     private volatile boolean topmost;
 
     private ServerManagerMain(Path home, int port, boolean noBrowser) {
@@ -66,6 +80,8 @@ public final class ServerManagerMain implements TrayController.Actions {
         this.provisioner = new ServerProvisioner(baseDir, config, registry);
         this.manager = new ServerProcessManager(baseDir, config, registry, provisioner);
         this.manager.setSchedulePersistCallback(this::persistSchedulesFromEngine);
+        this.remoteAuth = new RemoteAuthService(home.resolve("remote_auth.json"));
+        this.tlsCert = new TlsCertManager(home);
     }
 
     private String currentWindowTitle() {
@@ -128,11 +144,19 @@ public final class ServerManagerMain implements TrayController.Actions {
             throw ex;
         }
         http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
-        http.createContext("/api/", this::handleApi);
-        http.createContext("/", this::handleStatic);
+        http.createContext("/api/", ex -> handleApi(ex, false));
+        http.createContext("/", ex -> handleStatic(ex, false));
         manager.startPolling();
         http.start();
         System.out.println("Server Manager for Hytale listening on http://127.0.0.1:" + port + "/ (home " + home + ")");
+
+        try {
+            reloadRemoteServer(false);
+        } catch (Exception ex) {
+            remoteLastError = ex.getMessage();
+            System.err.println("[Remote] Failed to start remote listener: " + ex.getMessage());
+        }
+
         if (!skipTray) {
             tray.install(this, currentWindowTitle());
         }
@@ -141,11 +165,56 @@ public final class ServerManagerMain implements TrayController.Actions {
         }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             tray.remove();
+            stopRemoteServer();
             if (http != null) {
                 http.stop(0);
             }
         }, "manager-shutdown"));
         Thread.currentThread().join();
+    }
+
+    private void stopRemoteServer() {
+        synchronized (remoteLock) {
+            if (remoteHttp != null) {
+                remoteHttp.stop(0);
+                remoteHttp = null;
+            }
+            remoteHttps = false;
+        }
+    }
+
+    private void reloadRemoteServer(boolean forceRegenCert) {
+        synchronized (remoteLock) {
+            stopRemoteServer();
+            remoteLastError = "";
+            RemoteAuthService.RemoteConfig rc = remoteAuth.config();
+            if (!rc.enabled()) {
+                return;
+            }
+            try {
+                InetAddress addr = InetAddress.getByName(rc.bindAddress());
+                boolean useTls = RemoteAuthService.TLS_SELF_SIGNED.equals(rc.tlsMode());
+                HttpServer srv;
+                if (useTls) {
+                    SSLContext ssl = tlsCert.ensureAndLoad(rc.keystorePass(), forceRegenCert);
+                    HttpsServer hs = HttpsServer.create(new InetSocketAddress(addr, rc.port()), 0);
+                    hs.setHttpsConfigurator(new HttpsConfigurator(ssl));
+                    srv = hs;
+                } else {
+                    srv = HttpServer.create(new InetSocketAddress(addr, rc.port()), 0);
+                }
+                srv.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+                srv.createContext("/api/", ex -> handleApi(ex, true));
+                srv.createContext("/", ex -> handleStatic(ex, true));
+                srv.start();
+                this.remoteHttp = srv;
+                this.remoteHttps = useTls;
+                System.out.println("Remote endpoint listening on " + (useTls ? "https" : "http") + "://" + rc.bindAddress() + ":" + rc.port() + "/");
+            } catch (IOException ex) {
+                remoteLastError = ex.getMessage();
+                throw new ApiException(409, "リモートサーバーの起動に失敗しました (ポート " + rc.port() + "): " + ex.getMessage());
+            }
+        }
     }
 
     private boolean alreadyRunning() {
@@ -168,6 +237,7 @@ public final class ServerManagerMain implements TrayController.Actions {
                 manager.stopAllAndWait(60_000);
             }
             tray.remove();
+            stopRemoteServer();
             http.stop(0);
             System.exit(0);
         }, "manager-quit");
@@ -240,7 +310,7 @@ public final class ServerManagerMain implements TrayController.Actions {
         }
     }
 
-    // ------------------------------------------------------------------ HTTP helpers
+    // ------------------------------------------------------------------ HTTP & Auth helpers
 
     private static Map<String, String> query(HttpExchange ex) {
         Map<String, String> q = new LinkedHashMap<>();
@@ -256,7 +326,15 @@ public final class ServerManagerMain implements TrayController.Actions {
         return q;
     }
 
+    private static void addSecurityHeaders(HttpExchange ex) {
+        Headers h = ex.getResponseHeaders();
+        h.set("X-Content-Type-Options", "nosniff");
+        h.set("X-Frame-Options", "DENY");
+        h.set("Referrer-Policy", "same-origin");
+    }
+
     private static void sendBytes(HttpExchange ex, int status, String type, byte[] body) throws IOException {
+        addSecurityHeaders(ex);
         ex.getResponseHeaders().set("Content-Type", type);
         ex.getResponseHeaders().set("Cache-Control", "no-store");
         ex.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
@@ -273,6 +351,14 @@ public final class ServerManagerMain implements TrayController.Actions {
         sendBytes(ex, status, "application/json; charset=utf-8", Json.stringify(o).getBytes(StandardCharsets.UTF_8));
     }
 
+    private static void sendRedirect(HttpExchange ex, String location) throws IOException {
+        addSecurityHeaders(ex);
+        ex.getResponseHeaders().set("Location", location);
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.sendResponseHeaders(302, -1);
+        ex.close();
+    }
+
     private static Map<String, Object> body(HttpExchange ex) throws IOException {
         byte[] raw = ex.getRequestBody().readAllBytes();
         if (raw.length == 0) {
@@ -285,12 +371,141 @@ public final class ServerManagerMain implements TrayController.Actions {
         }
     }
 
-    private boolean hostOk(HttpExchange ex) {
+    private static boolean hasProxyHeaders(HttpExchange ex) {
+        Headers h = ex.getRequestHeaders();
+        for (String name : PROXY_HEADERS) {
+            String val = h.getFirst(name);
+            if (val != null && !val.isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean localDirectOk(HttpExchange ex) {
+        if (hasProxyHeaders(ex)) {
+            return false;
+        }
         String h = ex.getRequestHeaders().getFirst("Host");
         if (h == null) {
             return false;
         }
         return h.equals("127.0.0.1:" + port) || h.equals("localhost:" + port);
+    }
+
+    private static boolean remoteHostOk(HttpExchange ex) {
+        String h = ex.getRequestHeaders().getFirst("Host");
+        if (h == null || h.isBlank()) {
+            return false;
+        }
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            if (c <= ' ' || c == '/' || c == '\\' || c == '@') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isRemoteSecureRequest(HttpExchange ex) {
+        if (remoteHttps) {
+            return true;
+        }
+        InetAddress peer = ex.getRemoteAddress() != null ? ex.getRemoteAddress().getAddress() : null;
+        if (peer != null && peer.isLoopbackAddress()) {
+            String proto = ex.getRequestHeaders().getFirst("X-Forwarded-Proto");
+            if ("https".equalsIgnoreCase(proto)) {
+                return true;
+            }
+            String hostOnly = RemoteAuthService.hostNameOnly(ex.getRequestHeaders().getFirst("Host"));
+            return "localhost".equals(hostOnly) || "127.0.0.1".equals(hostOnly);
+        }
+        return false;
+    }
+
+    private static String requestOrigin(HttpExchange ex, boolean isSecure) {
+        String host = ex.getRequestHeaders().getFirst("Host");
+        if (host == null || host.isBlank()) {
+            return "";
+        }
+        return (isSecure ? "https://" : "http://") + host.trim();
+    }
+
+    private static String clientIp(HttpExchange ex, boolean isRemote) {
+        InetAddress addr = ex.getRemoteAddress() != null ? ex.getRemoteAddress().getAddress() : null;
+        String directIp = addr != null ? addr.getHostAddress() : "unknown";
+        if (isRemote && addr != null && addr.isLoopbackAddress()) {
+            String cf = ex.getRequestHeaders().getFirst("CF-Connecting-IP");
+            if (cf != null && !cf.isBlank()) {
+                return cf.trim();
+            }
+            String xff = ex.getRequestHeaders().getFirst("X-Forwarded-For");
+            if (xff != null && !xff.isBlank()) {
+                int comma = xff.indexOf(',');
+                return (comma >= 0 ? xff.substring(0, comma) : xff).trim();
+            }
+        }
+        return directIp;
+    }
+
+    private static Map<String, String> parseCookies(HttpExchange ex) {
+        Map<String, String> map = new LinkedHashMap<>();
+        List<String> headers = ex.getRequestHeaders().get("Cookie");
+        if (headers == null) {
+            return map;
+        }
+        for (String h : headers) {
+            for (String part : h.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq > 0) {
+                    String k = part.substring(0, eq).trim();
+                    String v = part.substring(eq + 1).trim();
+                    map.put(k, v);
+                }
+            }
+        }
+        return map;
+    }
+
+    private RemoteAuthService.SessionInfo remoteSession(HttpExchange ex, boolean isSecure) {
+        Map<String, String> cookies = parseCookies(ex);
+        String sid = isSecure ? cookies.get("__Host-hsm_sid") : cookies.get("hsm_sid");
+        if (sid == null) {
+            sid = cookies.get(isSecure ? "hsm_sid" : "__Host-hsm_sid");
+        }
+        return remoteAuth.validateSession(sid);
+    }
+
+    private static void setSessionCookie(HttpExchange ex, String sid, boolean isSecure) {
+        String name = isSecure ? "__Host-hsm_sid" : "hsm_sid";
+        String val = name + "=" + sid + "; Path=/; HttpOnly; SameSite=Lax" + (isSecure ? "; Secure" : "");
+        ex.getResponseHeaders().add("Set-Cookie", val);
+    }
+
+    private static void clearSessionCookie(HttpExchange ex, boolean isSecure) {
+        ex.getResponseHeaders().add("Set-Cookie", "__Host-hsm_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" + (isSecure ? "; Secure" : ""));
+        ex.getResponseHeaders().add("Set-Cookie", "hsm_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    }
+
+    private static boolean originMatchesHost(HttpExchange ex, String origin, boolean isSecure) {
+        String expected = requestOrigin(ex, isSecure);
+        if (origin.equalsIgnoreCase(expected)) {
+            return true;
+        }
+        // Allow http://localhost or https://host without explicit default port
+        String normOrigin = stripDefaultPort(origin);
+        String normExp = stripDefaultPort(expected);
+        return normOrigin.equalsIgnoreCase(normExp);
+    }
+
+    private static String stripDefaultPort(String o) {
+        if (o.startsWith("https://") && o.endsWith(":443")) {
+            return o.substring(0, o.length() - 4);
+        }
+        if (o.startsWith("http://") && o.endsWith(":80")) {
+            return o.substring(0, o.length() - 3);
+        }
+        return o;
     }
 
     private void broadcast(String event, String json) {
@@ -302,25 +517,58 @@ public final class ServerManagerMain implements TrayController.Actions {
 
     // ------------------------------------------------------------------ static files
 
-    private void handleStatic(HttpExchange ex) throws IOException {
+    private void handleStatic(HttpExchange ex, boolean isRemote) throws IOException {
         try {
-            if (!hostOk(ex)) {
+            if (isRemote) {
+                if (!remoteHostOk(ex)) {
+                    sendBytes(ex, 403, "text/plain; charset=utf-8", "forbidden".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                boolean isSecure = isRemoteSecureRequest(ex);
+                RemoteAuthService.SessionInfo sess = remoteSession(ex, isSecure);
+                String p = ex.getRequestURI().getPath();
+                if (p == null || p.isEmpty()) {
+                    p = "/";
+                }
+                if (p.equals("/auth") || p.equals("/auth.html")) {
+                    p = "/auth.html";
+                } else if (p.equals("/")) {
+                    if (sess == null) {
+                        sendRedirect(ex, "/auth");
+                        return;
+                    }
+                    p = "/index.html";
+                } else if (sess == null && !p.equals("/auth.css") && !p.equals("/auth.js")) {
+                    sendBytes(ex, 401, "text/plain; charset=utf-8", "authentication required".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                serveWebFile(ex, p);
+                return;
+            }
+
+            if (!localDirectOk(ex)) {
                 sendBytes(ex, 403, "text/plain; charset=utf-8", "forbidden".getBytes(StandardCharsets.UTF_8));
                 return;
             }
             String p = ex.getRequestURI().getPath();
             if (p.equals("/") || p.isEmpty()) {
                 p = "/index.html";
+            } else if (p.equals("/auth")) {
+                p = "/auth.html";
             }
-            Path f = webDir.resolve(p.substring(1)).normalize();
-            if (!f.startsWith(webDir) || !Files.isRegularFile(f)) {
-                sendBytes(ex, 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
-                return;
-            }
-            sendBytes(ex, 200, mime(f.getFileName().toString()), Files.readAllBytes(f));
+            serveWebFile(ex, p);
         } finally {
             ex.close();
         }
+    }
+
+    private void serveWebFile(HttpExchange ex, String path) throws IOException {
+        Path f = webDir.resolve(path.substring(1)).normalize();
+        if (!f.startsWith(webDir) || !Files.isRegularFile(f)) {
+            sendBytes(ex, 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        sendBytes(ex, 200, mime(f.getFileName().toString()), Files.readAllBytes(f));
     }
 
     private static String mime(String name) {
@@ -348,22 +596,77 @@ public final class ServerManagerMain implements TrayController.Actions {
 
     // ------------------------------------------------------------------ API
 
-    private void handleApi(HttpExchange ex) throws IOException {
+    private void handleApi(HttpExchange ex, boolean isRemote) throws IOException {
         try {
-            if (!hostOk(ex)) {
+            if (isRemote) {
+                if (!remoteHostOk(ex)) {
+                    sendJson(ex, 403, Map.of("error", "forbidden host"));
+                    return;
+                }
+            } else if (!localDirectOk(ex)) {
                 sendJson(ex, 403, Map.of("error", "forbidden host"));
                 return;
             }
+
             String method = ex.getRequestMethod();
             String path = ex.getRequestURI().getPath();
+            boolean isSecure = isRemote ? isRemoteSecureRequest(ex) : true;
+
             if (!method.equals("GET") && !method.equals("HEAD")) {
                 String origin = ex.getRequestHeaders().getFirst("Origin");
-                if (origin != null && !origin.equals("http://127.0.0.1:" + port) && !origin.equals("http://localhost:" + port)) {
-                    sendJson(ex, 403, Map.of("error", "forbidden origin"));
-                    return;
+                if (origin != null) {
+                    if (isRemote) {
+                        if (!originMatchesHost(ex, origin, isSecure)) {
+                            sendJson(ex, 403, Map.of("error", "forbidden origin"));
+                            return;
+                        }
+                    } else if (!origin.equals("http://127.0.0.1:" + port) && !origin.equals("http://localhost:" + port)) {
+                        sendJson(ex, 403, Map.of("error", "forbidden origin"));
+                        return;
+                    }
                 }
             }
-            route(ex, method, path);
+
+            if (isRemote) {
+                if (path.startsWith("/api/local/")) {
+                    sendJson(ex, 403, Map.of("error", "この操作は現地パソコンからのみ実行できます"));
+                    return;
+                }
+                if (handleRemoteAuthPublicApi(ex, method, path, isSecure, true)) {
+                    return;
+                }
+                RemoteAuthService.SessionInfo sess = remoteSession(ex, isSecure);
+                if (sess == null) {
+                    sendJson(ex, 401, Map.of("error", "認証が必要です", "authRequired", true));
+                    return;
+                }
+                if (path.equals("/api/remote/session") && method.equals("GET")) {
+                    Map<String, Object> sr = new LinkedHashMap<>();
+                    sr.put("remote", true);
+                    sr.put("deviceId", sess.deviceId());
+                    sr.put("deviceName", sess.deviceName());
+                    sr.put("kind", sess.kind());
+                    sr.put("expiresAtMs", sess.expiresAtMs());
+                    sendJson(ex, 200, sr);
+                    return;
+                }
+                if (isForbiddenFromRemote(path)) {
+                    sendJson(ex, 403, Map.of("error", "この操作は現地パソコンからのみ実行できます"));
+                    return;
+                }
+                route(ex, method, path, sess);
+                return;
+            }
+
+            // Local direct endpoints
+            if (path.startsWith("/api/local/remote/")) {
+                handleLocalRemoteAdmin(ex, method, path);
+                return;
+            }
+            if (handleRemoteAuthPublicApi(ex, method, path, true, false)) {
+                return;
+            }
+            route(ex, method, path, null);
         } catch (ApiException e) {
             sendJson(ex, e.status(), Map.of("error", e.getMessage()));
         } catch (IllegalArgumentException e) {
@@ -381,12 +684,179 @@ public final class ServerManagerMain implements TrayController.Actions {
         }
     }
 
-    private void route(HttpExchange ex, String method, String path) throws IOException {
+    private static boolean isForbiddenFromRemote(String path) {
+        return path.equals("/api/quit")
+                || path.startsWith("/api/window/")
+                || path.equals("/api/open-url")
+                || (path.startsWith("/api/servers/") && path.endsWith("/open-folder"));
+    }
+
+    private boolean handleRemoteAuthPublicApi(HttpExchange ex, String method, String path, boolean isSecure, boolean isRemote) throws IOException {
+        if (!path.startsWith("/api/remote/")) {
+            return false;
+        }
+        String ip = clientIp(ex, isRemote);
+        String host = ex.getRequestHeaders().getFirst("Host");
+        String origin = requestOrigin(ex, isSecure);
+        switch (path) {
+            case "/api/remote/info" -> {
+                if (method.equals("GET")) {
+                    sendJson(ex, 200, remoteAuth.remotePublicInfo(host, isSecure));
+                    return true;
+                }
+            }
+            case "/api/remote/logout" -> {
+                if (method.equals("POST")) {
+                    RemoteAuthService.SessionInfo sess = remoteSession(ex, isSecure);
+                    if (sess != null) {
+                        remoteAuth.logoutSession(sess.sid());
+                    }
+                    clearSessionCookie(ex, isSecure);
+                    sendJson(ex, 200, Map.of("ok", true));
+                    return true;
+                }
+            }
+            case "/api/remote/register/check" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    sendJson(ex, 200, remoteAuth.verifyPairingPreview(ip, Json.str(b, "code", "")));
+                    return true;
+                }
+            }
+            case "/api/remote/register/options" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    Map<String, Object> opts = remoteAuth.beginPasskeyRegistration(
+                            ip, Json.str(b, "code", ""), Json.str(b, "deviceName", ""), host, origin, isSecure);
+                    sendJson(ex, 200, opts);
+                    return true;
+                }
+            }
+            case "/api/remote/register/verify" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    RemoteAuthService.SessionInfo sess = remoteAuth.finishPasskeyRegistration(ip, Json.str(b, "code", ""), b);
+                    setSessionCookie(ex, sess.sid(), isSecure);
+                    sendJson(ex, 200, Map.of("ok", true, "deviceId", sess.deviceId(), "deviceName", sess.deviceName(), "kind", sess.kind()));
+                    return true;
+                }
+            }
+            case "/api/remote/register/passcode" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    RemoteAuthService.SessionInfo sess = remoteAuth.registerPasscodeDevice(
+                            ip, Json.str(b, "code", ""), Json.str(b, "deviceName", ""), Json.str(b, "passcode", ""));
+                    setSessionCookie(ex, sess.sid(), isSecure);
+                    sendJson(ex, 200, Map.of("ok", true, "deviceId", sess.deviceId(), "deviceName", sess.deviceName(), "kind", sess.kind()));
+                    return true;
+                }
+            }
+            case "/api/remote/login/options" -> {
+                if (method.equals("POST")) {
+                    sendJson(ex, 200, remoteAuth.beginPasskeyLogin(ip, host, origin, isSecure));
+                    return true;
+                }
+            }
+            case "/api/remote/login/verify" -> {
+                if (method.equals("POST")) {
+                    RemoteAuthService.SessionInfo sess = remoteAuth.finishPasskeyLogin(ip, body(ex));
+                    setSessionCookie(ex, sess.sid(), isSecure);
+                    sendJson(ex, 200, Map.of("ok", true, "deviceId", sess.deviceId(), "deviceName", sess.deviceName(), "kind", sess.kind()));
+                    return true;
+                }
+            }
+            case "/api/remote/login/passcode" -> {
+                if (method.equals("POST")) {
+                    Map<String, Object> b = body(ex);
+                    RemoteAuthService.SessionInfo sess = remoteAuth.loginWithPasscode(
+                            ip, Json.str(b, "deviceName", ""), Json.str(b, "passcode", ""));
+                    setSessionCookie(ex, sess.sid(), isSecure);
+                    sendJson(ex, 200, Map.of("ok", true, "deviceId", sess.deviceId(), "deviceName", sess.deviceName(), "kind", sess.kind()));
+                    return true;
+                }
+            }
+            default -> { }
+        }
+        return false;
+    }
+
+    private void handleLocalRemoteAdmin(HttpExchange ex, String method, String path) throws IOException {
+        if (path.equals("/api/local/remote/status") && method.equals("GET")) {
+            Map<String, Object> st = remoteAuth.localStatus(remoteHttp != null, tlsCert);
+            st.put("lastError", remoteLastError);
+            sendJson(ex, 200, st);
+            return;
+        }
+        if (path.equals("/api/local/remote/config") && method.equals("POST")) {
+            remoteAuth.updateConfig(body(ex), port);
+            reloadRemoteServer(false);
+            Map<String, Object> st = remoteAuth.localStatus(remoteHttp != null, tlsCert);
+            st.put("lastError", remoteLastError);
+            sendJson(ex, 200, st);
+            return;
+        }
+        if (path.equals("/api/local/remote/pairing")) {
+            if (method.equals("POST")) {
+                Map<String, Object> b = body(ex);
+                Map<String, Object> p = remoteAuth.issuePairingCode(Json.str(b, "hint", ""), Json.num(b, "ttlSec", 180));
+                sendJson(ex, 200, p);
+                return;
+            }
+            if (method.equals("DELETE")) {
+                remoteAuth.cancelPairingCode();
+                sendJson(ex, 200, remoteAuth.pairingPublicMap());
+                return;
+            }
+        }
+        if (path.equals("/api/local/remote/revoke-all") && method.equals("POST")) {
+            remoteAuth.revokeAllSessions();
+            sendJson(ex, 200, remoteAuth.localStatus(remoteHttp != null, tlsCert));
+            return;
+        }
+        if (path.equals("/api/local/remote/regen-cert") && method.equals("POST")) {
+            if (remoteHttp != null && RemoteAuthService.TLS_SELF_SIGNED.equals(remoteAuth.config().tlsMode())) {
+                reloadRemoteServer(true);
+            } else {
+                tlsCert.ensureAndLoad(remoteAuth.config().keystorePass(), true);
+            }
+            Map<String, Object> st = remoteAuth.localStatus(remoteHttp != null, tlsCert);
+            st.put("lastError", remoteLastError);
+            sendJson(ex, 200, st);
+            return;
+        }
+        if (path.equals("/api/local/remote/cert") && method.equals("GET")) {
+            if (!Files.isRegularFile(tlsCert.cerFile())) {
+                tlsCert.ensureAndLoad(remoteAuth.config().keystorePass(), false);
+            }
+            byte[] cer = Files.readAllBytes(tlsCert.cerFile());
+            addSecurityHeaders(ex);
+            ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"hytale-server-manager-local.cer\"");
+            sendBytes(ex, 200, "application/pkix-cert", cer);
+            return;
+        }
+        if (path.startsWith("/api/local/remote/devices/") && method.equals("DELETE")) {
+            String devId = URLDecoder.decode(path.substring("/api/local/remote/devices/".length()), StandardCharsets.UTF_8);
+            remoteAuth.removeDevice(devId);
+            sendJson(ex, 200, remoteAuth.localStatus(remoteHttp != null, tlsCert));
+            return;
+        }
+        throw new ApiException(404, "unknown local remote endpoint");
+    }
+
+    private void route(HttpExchange ex, String method, String path, RemoteAuthService.SessionInfo remoteSession) throws IOException {
         Map<String, String> q = query(ex);
         boolean get = method.equals("GET");
         switch (path) {
             case "/api/status" -> {
-                sendJson(ex, 200, manager.fullStatus());
+                Map<String, Object> st = manager.fullStatus();
+                st.put("remote", remoteSession != null);
+                if (remoteSession != null) {
+                    st.put("remoteDevice", Map.of(
+                            "id", remoteSession.deviceId(),
+                            "name", remoteSession.deviceName(),
+                            "kind", remoteSession.kind()));
+                }
+                sendJson(ex, 200, st);
                 return;
             }
             case "/api/java-runtimes" -> {
@@ -469,7 +939,7 @@ public final class ServerManagerMain implements TrayController.Actions {
             }
             case "/api/events" -> {
                 if (get) {
-                    events(ex, "1".equals(q.get("app")));
+                    events(ex, remoteSession == null && "1".equals(q.get("app")));
                     return;
                 }
             }
@@ -803,6 +1273,7 @@ public final class ServerManagerMain implements TrayController.Actions {
     // ------------------------------------------------------------------ SSE
 
     private static void startSse(HttpExchange ex) throws IOException {
+        addSecurityHeaders(ex);
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
         ex.getResponseHeaders().set("X-Accel-Buffering", "no");

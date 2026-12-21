@@ -19,6 +19,7 @@
 - **サーバー設定・起動引数の UI 編集**: 「サーバー設定」タブおよび編集モーダルから、サーバーごとの Java 実行ファイルパス（インストール済み JDK の自動検出対応）・RAM・JVM 引数・サーバー追加引数・`--allow-op` トグル、および各サーバーフォルダ内の `config.json`（フォーム編集／JSON 直接編集）を編集可能。
 - **クラッシュ時自動再起動 ＆ 一括・スケジュール再起動**: 異常終了時の自動復旧（待機秒数・連続クラッシュ停止上限つき）、稼働中／更新待ちサーバーの一括再起動（同時または順次ディレイ）、毎日定時・一定間隔のスケジュール再起動（事前通知コマンド・カウントダウン中のスキップ対応）を搭載。
 - **カスタムウィンドウ / アプリタイトル**: サイドバー右上の歯車ボタン（管理ツール設定）からアプリ・ウィンドウタイトルを自由に変更でき、`manager_settings.json` へ永続化。ブラウザ／Edge タイトルバー・サイドバー上部・タスクトレイツールチップに即時反映。
+- **別パソコンからのリモートアクセス（パスキー認証 ＆ 現地承認登録）**: 現地専用管理ポート（`127.0.0.1:18760`）とは分離された内蔵 HTTPS リモートポート（既定 `18761`・無効）を有効化すると、LAN 内などの別パソコンからブラウザでサーバー監視・操作が可能。未認証時は全 API／UI を遮断し、新規端末の登録には現地パソコン UI で発行したワンタイムコード（3〜10分有効・1回使い切り）が必須。WebAuthn パスキー（ES256/RS256）および非対応環境向けの代替パスコード（PBKDF2）認証に対応。
 - **システムトレイ & シングルインスタンス制御**: 多重起動時は既存プロセスを検出して UI を再表示し、`127.0.0.1` にのみバインドしてローカル完結で動作。
 
 ## 動作要件
@@ -134,18 +135,19 @@ UI の「管理ツール設定」モーダル（`GET/POST /api/settings`）か�
 ## ディレクトリ構成
 
 - `src/dev/hsm/manager/` — Java 25 バックエンド（HTTP/SSE サーバー、プロセス管理、プロビジョナー、設定読込、トレイ制御）
-- `web/` — フロントエンド UI（`index.html`, `style.css`, `app.js`）
+- `web/` — フロントエンド UI（`index.html`, `style.css`, `app.js`, `auth.html`, `auth.css`, `auth.js`）
 - `servers.json.example` — 管理対象サーバー定義のテンプレート
 - `servers.json` — ローカルの管理対象サーバー定義（`.gitignore` 対象）
 - `manager_settings.json` — UI から変更した設定（`appTitle` など、`.gitignore` 対象）
 - `manager_config.json` — 任意の Mod／ビルド連携設定（`.gitignore` 対象）
+- `remote_auth.json` / `remote_tls.p12` / `remote_tls.cer` — リモート端末認証情報と自己署名 TLS 証明書（`.gitignore` 対象）
 - `build_manager.ps1` — ビルドスクリプト
 - `launch_manager.bat` — 起動スクリプト
 - `LICENSE` — Apache License 2.0 ライセンス全文
 
 ## 注意事項
 
-- `edge_profile/`（Edge アプリウィンドウのプロファイルキャッシュ・セッション情報）、`servers.json`、`manager_settings.json`、`manager_config.json`、およびビルド済み JAR ファイルは `.gitignore` で除外されています。
+- `edge_profile/`（Edge アプリウィンドウのプロファイルキャッシュ・セッション情報）、`servers.json`、`manager_settings.json`、`manager_config.json`、`remote_auth.json`、`remote_tls.*`、およびビルド済み JAR ファイルは `.gitignore` で除外されています。
 - リポジトリを公開する前に、`servers.json.example` を元に環境固有の設定が混入していないことを確認してください。
 
 ## ライセンス / License
