@@ -141,11 +141,18 @@ UI の「管理ツール設定」モーダル（`GET/POST /api/settings`）か�
 - `manager_config.json` — 任意の Mod／ビルド連携設定（`.gitignore` 対象）
 - `build_manager.ps1` — ビルドスクリプト
 - `launch_manager.bat` — 起動スクリプト
+- `LICENSE` — Apache License 2.0 ライセンス全文
 
 ## 注意事項
 
 - `edge_profile/`（Edge アプリウィンドウのプロファイルキャッシュ・セッション情報）、`servers.json`、`manager_settings.json`、`manager_config.json`、およびビルド済み JAR ファイルは `.gitignore` で除外されています。
 - リポジトリを公開する前に、`servers.json.example` を元に環境固有の設定が混入していないことを確認してください。
+
+## ライセンス / License
+
+Copyright 2026 MANALENKUN
+
+Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full license text.
 
 ## 免責事項 / Disclaimer
 
